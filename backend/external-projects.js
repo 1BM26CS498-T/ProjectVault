@@ -44,24 +44,62 @@ export function isBlockedIpv4(address) {
 }
 
 async function validateAndResolve(url) {
-  if (url.protocol !== 'https:' || url.username || url.password || url.search || url.port && url.port !== '443') {
-    throw importError(400, 'Use a public HTTPS URL without credentials or query parameters.', 'invalid_external_url');
+  if (
+    url.protocol !== 'https:' ||
+    url.username ||
+    url.password ||
+    (url.search &&
+      !(
+        url.hostname.toLowerCase() === 'api.github.com' &&
+        url.search === '?recursive=1'
+      )) ||
+    (url.port && url.port !== '443')
+  ) {
+    throw importError(
+      400,
+      'Use a public HTTPS URL without credentials or query parameters.',
+      'invalid_external_url',
+    );
   }
+
   if (!url.hostname || isIP(url.hostname)) {
-    throw importError(400, 'IP-address URLs are not supported; use a public website hostname.', 'invalid_external_url');
+    throw importError(
+      400,
+      'IP-address URLs are not supported; use a public website hostname.',
+      'invalid_external_url',
+    );
   }
 
   let addresses;
+
   try {
-    addresses = await dns.lookup(url.hostname, { all: true, family: 4, verbatim: true });
+    addresses = await dns.lookup(url.hostname, {
+      all: true,
+      family: 4,
+      verbatim: true,
+    });
   } catch {
-    throw importError(400, 'The URL hostname could not be resolved.', 'invalid_external_url');
+    throw importError(
+      400,
+      'The URL hostname could not be resolved.',
+      'invalid_external_url',
+    );
   }
-  if (!addresses.length || addresses.some(({ address }) => isBlockedIpv4(address))) {
-    throw importError(400, 'The URL must resolve only to public internet addresses.', 'invalid_external_url');
+
+  if (
+    !addresses.length ||
+    addresses.some(({ address }) => isBlockedIpv4(address))
+  ) {
+    throw importError(
+      400,
+      'The URL must resolve only to public internet addresses.',
+      'invalid_external_url',
+    );
   }
+
   return addresses[0].address;
 }
+
 
 function requestHttps(url, address, accept) {
   return new Promise((resolve, reject) => {
@@ -221,35 +259,183 @@ async function extractText(body, contentType) {
   return { title, content };
 }
 
+
 async function importGithubReadme(url) {
   const parts = url.pathname.split('/').filter(Boolean);
-  if (parts.length !== 2 || !parts.every((part) => /^[A-Za-z0-9_.-]+$/.test(part))) {
-    throw importError(400, 'For GitHub, provide a public repository URL such as https://github.com/owner/repository.', 'invalid_github_url');
+
+  if (
+    parts.length !== 2 ||
+    !parts.every((part) => /^[A-Za-z0-9_.-]+$/.test(part))
+  ) {
+    throw importError(
+      400,
+      'Provide a public GitHub repository URL such as https://github.com/owner/repository.',
+      'invalid_github_url',
+    );
   }
+
   const [owner, repository] = parts;
   const repoName = repository.replace(/\.git$/i, '');
-  const readmeUrl = new URL(
-    `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/readme`,
+  const apiBase = `https://api.github.com/repos/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}`;
+
+  // Get repository details and its default branch.
+  const repoResponse = await fetchPublicHttps(
+    apiBase,
+    'application/vnd.github+json',
+  );
+
+  let repo;
+
+  try {
+    repo = JSON.parse(repoResponse.body.toString('utf8'));
+  } catch {
+    throw importError(422, 'GitHub repository details could not be read.');
+  }
+
+  if (!repo.default_branch) {
+    throw importError(422, 'The GitHub repository has no readable default branch.');
+  }
+
+  // Get the complete repository file tree.
+  const treeUrl = new URL(
+    `${apiBase}/git/trees/${encodeURIComponent(repo.default_branch)}?recursive=1`,
     'https://api.github.com',
   );
-  const response = await fetchPublicHttps(readmeUrl.toString(), 'application/vnd.github+json');
-  let payload;
+
+  const treeResponse = await fetchPublicHttps(
+    treeUrl.toString(),
+    'application/vnd.github+json',
+  );
+
+  let treeData;
+
   try {
-    payload = JSON.parse(response.body.toString('utf8'));
+    treeData = JSON.parse(treeResponse.body.toString('utf8'));
   } catch {
-    throw importError(422, 'The GitHub repository did not return a readable README.', 'github_readme_unavailable');
+    throw importError(422, 'GitHub repository files could not be listed.');
   }
-  if (payload.encoding !== 'base64' || typeof payload.content !== 'string') {
-    throw importError(422, 'The public GitHub repository does not contain a readable README.', 'github_readme_unavailable');
+
+  if (!Array.isArray(treeData.tree)) {
+    throw importError(422, 'GitHub returned an invalid repository file list.');
   }
-  const content = Buffer.from(payload.content.replace(/\s/g, ''), 'base64')
-    .toString('utf8')
-    .replace(/\s+/g, ' ')
+
+  const allowedExtensions = new Set([
+    '.js', '.jsx', '.ts', '.tsx',
+    '.py', '.java', '.c', '.cpp', '.h', '.hpp',
+    '.php', '.html', '.css', '.scss',
+    '.sql', '.json', '.xml',
+    '.cs', '.go', '.rs', '.rb',
+    '.vue', '.svelte', '.md',
+  ]);
+
+  const ignoredDirectories = new Set([
+    'node_modules',
+    'vendor',
+    'dist',
+    'build',
+    'coverage',
+    '.git',
+    '.next',
+    'target',
+    '__pycache__',
+  ]);
+
+  const sourceFiles = treeData.tree
+    .filter((file) => {
+      if (file.type !== 'blob' || !file.path || !file.size) return false;
+      if (file.size > 100_000) return false;
+
+      const pathParts = file.path.split('/');
+      if (pathParts.some((part) => ignoredDirectories.has(part))) return false;
+
+      const fileName = pathParts[pathParts.length - 1].toLowerCase();
+      if (
+        fileName.endsWith('.min.js') ||
+        fileName.endsWith('.min.css') ||
+        fileName.includes('.lock')
+      ) {
+        return false;
+      }
+
+      const extension = fileName.includes('.')
+        ? `.${fileName.split('.').pop()}`
+        : '';
+
+      return allowedExtensions.has(extension);
+    })
+    .slice(0, 40);
+
+  const codeParts = [];
+  let totalCodeBytes = 0;
+
+  for (const file of sourceFiles) {
+    if (totalCodeBytes >= 500_000) break;
+
+    const rawUrl = `https://raw.githubusercontent.com/${encodeURIComponent(owner)}/${encodeURIComponent(repoName)}/${encodeURIComponent(repo.default_branch)}/${file.path
+      .split('/')
+      .map(encodeURIComponent)
+      .join('/')}`;
+
+    try {
+      const fileResponse = await fetchPublicHttps(
+        rawUrl,
+        'text/plain, application/octet-stream',
+      );
+
+      const source = fileResponse.body.toString('utf8');
+
+      if (!source || source.includes('\u0000')) continue;
+
+      const remaining = 500_000 - totalCodeBytes;
+      const content = source.slice(0, remaining);
+
+      codeParts.push(`\n\n// FILE: ${file.path}\n${content}`);
+      totalCodeBytes += Buffer.byteLength(content, 'utf8');
+    } catch {
+      // Skip individual files that cannot be retrieved.
+    }
+  }
+
+  // Include README when available.
+  let readmeText = '';
+
+  try {
+    const readmeUrl = new URL(`${apiBase}/readme`, 'https://api.github.com');
+    const readmeResponse = await fetchPublicHttps(
+      readmeUrl.toString(),
+      'application/vnd.github+json',
+    );
+
+    const readme = JSON.parse(readmeResponse.body.toString('utf8'));
+
+    if (readme.encoding === 'base64' && typeof readme.content === 'string') {
+      readmeText = Buffer.from(
+        readme.content.replace(/\s/g, ''),
+        'base64',
+      )
+        .toString('utf8')
+        .slice(0, 80_000);
+    }
+  } catch {
+    // A README is optional when source files are available.
+  }
+
+  const content = [
+    `PROJECT README:\n${readmeText}`,
+    `SOURCE CODE:\n${codeParts.join('\n')}`,
+  ]
+    .join('\n\n')
     .trim()
     .slice(0, MAX_CONTENT_LENGTH);
+
   if (content.length < 20) {
-    throw importError(422, 'The GitHub README did not contain enough text to compare.', 'github_readme_unavailable');
+    throw importError(
+      422,
+      'The public GitHub repository did not contain enough readable project content.',
+      'github_repository_no_content',
+    );
   }
+
   return {
     title: repoName.slice(0, 200),
     content,

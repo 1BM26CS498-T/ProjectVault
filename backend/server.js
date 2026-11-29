@@ -1,6 +1,7 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import https from 'node:https';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import cors from 'cors';
@@ -22,6 +23,12 @@ import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import { dnsLookup, httpsAgent } from './dns-lookup.js';
 import { isDatabaseConfigured, pool } from './db.js';
 import { importExternalProject } from './external-projects.js';
+import { extractReportText } from './report-extractor.js';
+import { compareReportAgainstSources } from './report-similarity.js';
+import {
+  buildGithubSearchQuery,
+  evaluateThreeScopeSimilarity,
+} from './proposal-similarity.js';
 
 const app = express();
 const port = Number(process.env.PORT || 4000);
@@ -88,10 +95,49 @@ for (const [label, value] of [['APP_URL', appUrl]]) {
 
 fs.mkdirSync(uploadRoot, { recursive: true });
 
-const allowedOrigins = (process.env.CORS_ORIGIN || (development ? 'http://127.0.0.1:5173' : ''))
+const allowedOrigins = (process.env.CORS_ORIGIN || (development ? 'http://127.0.0.1:5173,http://localhost:5173' : ''))
   .split(',')
   .map((origin) => origin.trim())
   .filter(Boolean);
+
+function isDevelopmentLocalOrigin(origin) {
+  if (!development || !origin) return false;
+  try {
+    const parsed = new URL(origin);
+    if (!['http:', 'https:'].includes(parsed.protocol)) return false;
+    const host = parsed.hostname.toLowerCase();
+    if (host === 'localhost' || host === '127.0.0.1') return true;
+    if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    if (/^172\.(1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function getLanIpv4Addresses() {
+  const interfaces = os.networkInterfaces();
+  const scored = [];
+  for (const [name, entries] of Object.entries(interfaces)) {
+    const lowerName = name.toLowerCase();
+    const isVirtualName = /virtual|vbox|vmware|vethernet|hyper-v|wsl|docker|tap|tun|bridge/.test(lowerName);
+    for (const info of entries || []) {
+      if (info.family !== 'IPv4' || info.internal) continue;
+      const mac = String(info.mac || '').toLowerCase();
+      const isVirtualMac = mac.startsWith('0a:00:27') || mac.startsWith('00:50:56') || mac.startsWith('00:0c:29');
+      const isVirtualSubnet = info.address.startsWith('192.168.56.');
+      if (isVirtualName || isVirtualMac || isVirtualSubnet) continue;
+
+      let priority = 2;
+      if (/wi-?fi|wlan|wireless/.test(lowerName)) priority = 0;
+      else if (/ethernet|lan/.test(lowerName)) priority = 1;
+      scored.push({ address: info.address, priority });
+    }
+  }
+  scored.sort((a, b) => a.priority - b.priority);
+  return scored.map((item) => item.address);
+}
 
 app.disable('x-powered-by');
 app.set('trust proxy', 1);
@@ -101,7 +147,7 @@ app.use(helmet({
 }));
 app.use(cors({
   origin(origin, callback) {
-    if (!origin || allowedOrigins.includes(origin)) {
+    if (!origin || allowedOrigins.includes(origin) || isDevelopmentLocalOrigin(origin)) {
       callback(null, true);
       return;
     }
@@ -169,6 +215,178 @@ function httpError(status, message, code = 'request_error') {
   error.code = code;
   return error;
 }
+
+const maxReportBytes = 20 * 1024 * 1024;
+
+async function getStorageObjectBuffer(storageKey) {
+  if (!storageClient) {
+    throw httpError(503, 'Neon Object Storage is not configured.', 'storage_not_configured');
+  }
+
+  const response = await storageClient.send(
+    new GetObjectCommand({
+      Bucket: storageBucket,
+      Key: storageKey,
+    }),
+  );
+
+  if (response.ContentLength > maxReportBytes) {
+    throw httpError(413, 'Report files must be 20 MB or smaller.');
+  }
+
+  if (!response.Body) {
+    throw httpError(422, 'The uploaded report could not be downloaded.');
+  }
+
+  const chunks = [];
+  let totalBytes = 0;
+
+  for await (const chunk of response.Body) {
+    const buffer = Buffer.from(chunk);
+    totalBytes += buffer.length;
+
+    if (totalBytes > maxReportBytes) {
+      throw httpError(413, 'Report files must be 20 MB or smaller.');
+    }
+
+    chunks.push(buffer);
+  }
+
+  return Buffer.concat(chunks, totalBytes);
+}
+
+async function getCollegeSimilaritySources(client, currentProjectId) {
+  const { rows } = await client.query(
+    `SELECT
+        p.id AS project_id,
+        p.title,
+        pf.storage_key,
+        pf.content_type
+     FROM projects p
+     JOIN project_files pf
+       ON pf.project_id = p.id
+      AND pf.storage_key = p.report_path
+     WHERE p.id <> $1
+       AND p.report_path IS NOT NULL
+       AND pf.content_type IN (
+         'application/pdf',
+         'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+       )
+     ORDER BY p.updated_at DESC`,
+    [currentProjectId],
+  );
+
+  return rows;
+}
+
+async function getOnlineSimilaritySources(client, ownerId) {
+  const { rows } = await client.query(
+    `SELECT
+        id,
+        title,
+        source_type,
+        source_url,
+        content_text
+     FROM external_project_references
+     WHERE owner_id = $1
+     ORDER BY created_at DESC`,
+    [ownerId],
+  );
+
+  return rows.map((row) => ({
+    sourceType: 'online_reference',
+    sourceId: row.id,
+    title: row.title,
+    sourceUrl: row.source_url,
+    contentText: row.content_text,
+  }));
+}
+
+async function loadSimilaritySources(client, currentProjectId, ownerId) {
+  const [collegeRows, onlineSources] = await Promise.all([
+    getCollegeSimilaritySources(client, currentProjectId),
+    getOnlineSimilaritySources(client, ownerId),
+  ]);
+
+  const collegeSources = [];
+
+  for (const row of collegeRows) {
+    const buffer = await getStorageObjectBuffer(row.storage_key);
+
+    const contentText = await extractReportText(
+      buffer,
+      row.content_type,
+    );
+
+    collegeSources.push({
+      sourceType: 'college_project',
+      sourceId: row.project_id,
+      title: row.title,
+      sourceUrl: null,
+      contentText,
+    });
+  }
+
+  return [...collegeSources, ...onlineSources];
+}
+
+
+async function saveSimilarityCheck(
+  client,
+  projectId,
+  reportPath,
+  result,
+) {
+  const checkResult = await client.query(
+    `INSERT INTO project_similarity_checks (
+       project_id,
+       report_storage_key,
+       overall_similarity,
+       status,
+       submission_blocked,
+       checked_at
+     )
+     VALUES ($1, $2, $3, 'completed', $4, NOW())
+     RETURNING id`,
+    [
+      projectId,
+      reportPath,
+      result.overallSimilarity,
+      result.submissionBlocked,
+    ],
+  );
+
+  const checkId = checkResult.rows[0].id;
+
+  for (const match of result.matches) {
+    await client.query(
+      `INSERT INTO project_similarity_matches (
+         check_id,
+         source_type,
+         source_project_id,
+         external_reference_id,
+         source_title,
+         source_url,
+         similarity_percentage,
+         matched_excerpt
+       )
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
+      [
+        checkId,
+        match.sourceType,
+        match.sourceType === 'college_project' ? match.sourceId : null,
+        match.sourceType === 'online_reference' ? match.sourceId : null,
+        match.sourceTitle,
+        match.sourceUrl,
+        match.similarityPercentage,
+        match.matchedExcerpt,
+      ],
+    );
+  }
+
+  return checkId;
+}
+
 
 function validateWebUrl(value, label) {
   if (value === null || value === undefined || value === '') return null;
@@ -263,6 +481,10 @@ function proxyNeonAuth(req, res) {
   const target = new URL(`${neonAuthBaseUrl}${authPath}`);
   const headers = { ...req.headers };
   for (const name of ['connection', 'host', 'transfer-encoding']) delete headers[name];
+  if (development && isDevelopmentLocalOrigin(headers.origin)) {
+    headers.origin = appUrl;
+    if (headers.referer) headers.referer = `${appUrl}/`;
+  }
   const upstream = https.request(target, {
     method: req.method,
     headers,
@@ -280,15 +502,21 @@ function proxyNeonAuth(req, res) {
       'transfer-encoding',
       'upgrade',
     ]);
+    const isPlainHttp = !req.secure && req.get('x-forwarded-proto') !== 'https';
     for (const [name, value] of Object.entries(response.headers)) {
       if (value === undefined || hopByHopHeaders.has(name)) continue;
       if (name === 'set-cookie') {
         res.setHeader(name, response.headers['set-cookie'].map((cookie) => {
-          const withoutDomain = cookie.replace(/;\s*domain=[^;]*/i, '');
-          const withProxyPath = /;\s*path=[^;]*/i.test(withoutDomain)
-            ? withoutDomain.replace(/;\s*path=[^;]*/i, '; Path=/api/neon-auth')
-            : `${withoutDomain}; Path=/api/neon-auth`;
-          return withProxyPath;
+          let adjusted = cookie.replace(/;\s*domain=[^;]*/i, '');
+          adjusted = /;\s*path=[^;]*/i.test(adjusted)
+            ? adjusted.replace(/;\s*path=[^;]*/i, '; Path=/api/neon-auth')
+            : `${adjusted}; Path=/api/neon-auth`;
+          if (development && isPlainHttp) {
+            adjusted = adjusted
+              .replace(/;\s*secure/gi, '')
+              .replace(/;\s*samesite=none/gi, '; SameSite=Lax');
+          }
+          return adjusted;
         }));
       } else {
         res.setHeader(name, value);
@@ -336,11 +564,111 @@ function safeUser(profile) {
   };
 }
 
+function isSmtpConfigured() {
+  return Boolean(mailer && process.env.SMTP_FROM);
+}
+
+function buildComposeLinks({ to, subject, body }) {
+  const cleanTo = String(to || '').trim();
+  const cleanSubject = String(subject || '').trim();
+  const cleanBody = String(body || '').trim();
+  const mailtoUrl = `mailto:${encodeURIComponent(cleanTo)}?subject=${encodeURIComponent(cleanSubject)}&body=${encodeURIComponent(cleanBody)}`;
+  const gmailComposeUrl = `https://mail.google.com/mail/?view=cm&fs=1&to=${encodeURIComponent(cleanTo)}&su=${encodeURIComponent(cleanSubject)}&body=${encodeURIComponent(cleanBody)}`;
+  return { mailtoUrl, gmailComposeUrl };
+}
+
+let messagesTableReadyPromise = null;
+async function ensureMessagesTable() {
+  if (!messagesTableReadyPromise) {
+    messagesTableReadyPromise = pool.query(`
+      CREATE TABLE IF NOT EXISTS account_messages (
+        id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+        recipient_id UUID REFERENCES profiles(id) ON DELETE CASCADE,
+        recipient_email TEXT NOT NULL,
+        sender_id UUID REFERENCES profiles(id) ON DELETE SET NULL,
+        sender_name TEXT NOT NULL,
+        subject TEXT NOT NULL,
+        body TEXT NOT NULL,
+        message_type TEXT NOT NULL DEFAULT 'general',
+        action_url TEXT,
+        email_sent BOOLEAN NOT NULL DEFAULT FALSE,
+        is_read BOOLEAN NOT NULL DEFAULT FALSE,
+        created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+      );
+      CREATE INDEX IF NOT EXISTS account_messages_recipient_idx
+        ON account_messages(recipient_id, created_at DESC);
+      CREATE INDEX IF NOT EXISTS account_messages_email_idx
+        ON account_messages(LOWER(recipient_email), created_at DESC);
+    `).catch((err) => {
+      messagesTableReadyPromise = null;
+      throw err;
+    });
+  }
+  return messagesTableReadyPromise;
+}
+
 async function sendMail({ to, subject, text, html }) {
-  if (!mailer || !process.env.SMTP_FROM) {
+  if (!isSmtpConfigured()) {
     throw httpError(503, 'Email delivery is not configured. Configure SMTP_HOST, SMTP_USER, SMTP_PASSWORD, and SMTP_FROM.', 'email_not_configured');
   }
   await mailer.sendMail({ from: process.env.SMTP_FROM, to, subject, text, html });
+}
+
+async function deliverMailAndInbox({
+  recipientId = null,
+  recipientEmail,
+  senderId = null,
+  senderName = 'ProjectVault Administrator',
+  subject,
+  text,
+  html,
+  messageType = 'general',
+  actionUrl = null,
+}) {
+  let emailSent = false;
+  let mailError = null;
+
+  if (isSmtpConfigured()) {
+    try {
+      await sendMail({ to: recipientEmail, subject, text, html });
+      emailSent = true;
+    } catch (err) {
+      mailError = err.message || 'SMTP email delivery failed.';
+      console.error('Email delivery failed:', mailError);
+    }
+  } else {
+    mailError = 'SMTP server is not configured in .env.local (SMTP_HOST, SMTP_USER, SMTP_PASSWORD, SMTP_FROM).';
+  }
+
+  let savedMessage = null;
+  try {
+    await ensureMessagesTable();
+    const { rows } = await pool.query(
+      `INSERT INTO account_messages
+         (recipient_id, recipient_email, sender_id, sender_name, subject, body, message_type, action_url, email_sent)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+       RETURNING id, created_at`,
+      [recipientId, recipientEmail.toLowerCase(), senderId, senderName, subject, text, messageType, actionUrl, emailSent],
+    );
+    savedMessage = rows[0] || null;
+  } catch (dbErr) {
+    console.error('Could not save in-app message:', dbErr.message);
+  }
+
+  const { mailtoUrl, gmailComposeUrl } = buildComposeLinks({
+    to: recipientEmail,
+    subject,
+    body: text,
+  });
+
+  return {
+    emailSent,
+    savedInApp: Boolean(savedMessage),
+    messageId: savedMessage?.id || null,
+    mailError,
+    mailtoUrl,
+    gmailComposeUrl,
+  };
 }
 
 const authOptional = asyncRoute(async (req, res, next) => {
@@ -592,6 +920,7 @@ app.post('/api/auth/profile', authLimiter, authOptional, asyncRoute(async (req, 
     const client = await pool.connect();
     try {
       await client.query('BEGIN');
+      let acceptedAdminInvite = false;
       if (!profile.auth_user_id && profile.role === 'faculty') {
         const invite = await client.query(
           `SELECT id FROM email_tokens
@@ -602,13 +931,16 @@ app.post('/api/auth/profile', authLimiter, authOptional, asyncRoute(async (req, 
         if (!invite.rowCount) {
           throw httpError(403, 'The faculty invitation has expired. Ask an administrator to send a new one.', 'invite_expired');
         }
+        acceptedAdminInvite = true;
       }
       const { rows } = await client.query(
         `UPDATE profiles
-            SET auth_user_id = $1, email_verified_at = NOW()
+            SET auth_user_id = $1,
+                email_verified_at = NOW(),
+                status = CASE WHEN $3 THEN 'Active' ELSE status END
           WHERE id = $2 AND (auth_user_id IS NULL OR auth_user_id = $1)
           RETURNING id, email, full_name, role, college_id, department, status, email_verified_at`,
-        [req.authUserId, profile.id],
+        [req.authUserId, profile.id, acceptedAdminInvite],
       );
       profile = rows[0];
       await client.query(
@@ -746,37 +1078,73 @@ function validateColumn(table, column) {
   }
 }
 
+
 function appendFilter(where, values, filter, table) {
   const { column, operator, value } = filter;
   validateColumn(table, column);
+
+  const isBigint =
+    (table === 'colleges' && column === 'id') ||
+    (['profiles', 'projects'].includes(table) && column === 'college_id');
+
+  const placeholderFor = (index) =>
+    isBigint ? `$${index}::bigint` : `$${index}`;
+
   if (operator === 'in') {
-    if (!Array.isArray(value) || value.length > 200) throw httpError(400, 'Invalid filter value.');
+    if (!Array.isArray(value) || value.length > 200) {
+      throw httpError(400, 'Invalid filter value.');
+    }
+
     if (value.length === 0) {
       where.push('FALSE');
       return;
     }
+
     const placeholders = value.map((item) => {
       values.push(item);
-      return `$${values.length}`;
+      return placeholderFor(values.length);
     });
-    where.push(`${column === 'status' ? `LOWER(${column})` : column} = ANY(ARRAY[${placeholders.join(',')} ]${column === 'status' ? '::text[]' : ''})`);
-    if (column === 'status') where[where.length - 1] = `LOWER(status) = ANY(ARRAY[${placeholders.join(',')}]::text[])`;
+
+    if (column === 'status') {
+      where.push(`LOWER(status) = ANY(ARRAY[${placeholders.join(',')}]::text[])`);
+    } else {
+      where.push(`${column} = ANY(ARRAY[${placeholders.join(',')}])`);
+    }
     return;
   }
+
   if (operator === 'not_is') {
-    where.push(value === null ? `${column} IS NOT NULL` : `${column} IS DISTINCT FROM $${values.push(value)}`);
+    if (value === null) {
+      where.push(`${column} IS NOT NULL`);
+    } else {
+      values.push(value);
+      where.push(`${column} IS DISTINCT FROM ${placeholderFor(values.length)}`);
+    }
     return;
   }
+
   if (operator === 'is') {
-    if (value !== null) throw httpError(400, 'Only NULL checks are supported.');
+    if (value !== null) {
+      throw httpError(400, 'Only NULL checks are supported.');
+    }
     where.push(`${column} IS NULL`);
     return;
   }
-  if (operator !== 'eq') throw httpError(400, 'The requested filter operator is not supported.');
+
+  if (operator !== 'eq') {
+    throw httpError(400, 'The requested filter operator is not supported.');
+  }
+
   values.push(value);
-  const placeholder = `$${values.length}`;
-  where.push(column === 'status' ? `LOWER(status) = LOWER(${placeholder})` : `${column} = ${placeholder}`);
+  const placeholder = placeholderFor(values.length);
+
+  where.push(
+    column === 'status'
+      ? `LOWER(status) = LOWER(${placeholder})`
+      : `${column} = ${placeholder}`,
+  );
 }
+
 
 function accessWhere(table, user, values) {
   if (table === 'colleges' || table === 'projects') {
@@ -794,7 +1162,7 @@ function accessWhere(table, user, values) {
   if (user.role === 'admin') return null;
   if (table === 'profiles') {
     values.push(user.id, user.college_id);
-    return `(id = $${values.length - 1} OR (role = 'faculty' AND college_id = $${values.length}))`;
+    return `(id = $${values.length - 1} OR (role = 'faculty' AND college_id = $${values.length}::bigint))`;
   }
   if (table === 'project_team_members') {
     values.push(user.id);
@@ -1001,7 +1369,9 @@ app.post('/api/data', authOptional, loadAuthenticatedProfile, asyncRoute(async (
         row.faculty_id = req.user.id;
         delete row.created_at;
         delete row.reviewed_at;
-        const stages = row.review_type === 'proposal' ? ['pending'] : ['approved', 'submitted'];
+        const stages = row.review_type === 'proposal'
+          ? ['pending']
+          : ['submitted'];        
         const project = await pool.query(
           `SELECT id FROM projects
             WHERE id = $1 AND faculty_guide_id = $2 AND LOWER(status) = ANY($3::text[])`,
@@ -1110,65 +1480,324 @@ app.post('/api/data', authOptional, loadAuthenticatedProfile, asyncRoute(async (
   res.json({ data: result.rows, error: null, count: result.rowCount });
 }));
 
+
+async function fetchWorldwideGithubMatches(proposal) {
+  const query = buildGithubSearchQuery(proposal);
+  if (!query) return { repositories: [], warning: null };
+
+  try {
+    const githubUrl = new URL('https://api.github.com/search/repositories');
+    githubUrl.searchParams.set('q', query);
+    githubUrl.searchParams.set('sort', 'stars');
+    githubUrl.searchParams.set('order', 'desc');
+    githubUrl.searchParams.set('per_page', '15');
+
+    const response = await fetchExternal(githubUrl.toString(), {
+      headers: {
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'ProjectVault',
+      },
+    });
+
+    if (!response.ok) {
+      return {
+        repositories: [],
+        warning: `Live worldwide GitHub search returned HTTP ${response.status}. Saved GitHub/online references were still checked.`,
+      };
+    }
+
+    const data = await response.json();
+    const repositories = (data.items || []).map((repo) => ({
+      id: repo.id,
+      name: repo.name,
+      fullName: repo.full_name,
+      description: repo.description,
+      url: repo.html_url,
+      stars: repo.stargazers_count,
+      language: repo.language,
+      topics: repo.topics || [],
+    }));
+
+    return { repositories, warning: null };
+  } catch (err) {
+    return {
+      repositories: [],
+      warning: `Live worldwide GitHub search unavailable (${err.message || 'network timeout'}). Saved GitHub/online references were still checked.`,
+    };
+  }
+}
+
+app.post(
+  '/api/projects/check-proposal-similarity',
+  authOptional,
+  loadAuthenticatedProfile,
+  requireAuth,
+  requireRole('student'),
+  authLimiter,
+  asyncRoute(async (req, res) => {
+    const {
+      projectId,
+      title,
+      description,
+      features,
+      technologies,
+      domain,
+      github_url: githubUrl,
+    } = req.body || {};
+
+    if (!title || !description) {
+      throw httpError(
+        400,
+        'Project title and description are required.',
+      );
+    }
+
+    const proposal = {
+      title: String(title).trim(),
+      description: String(description).trim(),
+      features: features ? String(features).trim() : '',
+      technologies: Array.isArray(technologies) ? technologies : String(technologies || ''),
+      domain: domain ? String(domain).trim() : '',
+      github_url: githubUrl ? String(githubUrl).trim() : '',
+    };
+
+    const proposalText = [
+      proposal.title,
+      proposal.description,
+      proposal.features,
+      proposal.technologies,
+      proposal.domain,
+    ]
+      .flat()
+      .filter(Boolean)
+      .join(' ');
+
+    if (proposalText.length > 20_000) {
+      throw httpError(400, 'Proposal content is too long.');
+    }
+
+    const validProjectId =
+      typeof projectId === 'string' &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(projectId)
+        ? projectId
+        : null;
+
+    const [projectsResult, externalResult, worldwideResult] = await Promise.all([
+      pool.query(
+        `SELECT
+           p.id,
+           p.title,
+           p.description,
+           p.features,
+           p.technologies,
+           p.domain,
+           p.college_id,
+           p.github_url,
+           c.college_name
+         FROM projects p
+         LEFT JOIN colleges c ON c.id = p.college_id
+         WHERE LOWER(TRIM(p.status)) <> 'rejected'
+           AND ($1::uuid IS NULL OR p.id <> $1::uuid)
+         ORDER BY p.updated_at DESC
+         LIMIT 500`,
+        [validProjectId],
+      ),
+      pool.query(
+        `SELECT id, title, source_type, source_url, content_text
+           FROM external_project_references
+          WHERE owner_id = $1
+          ORDER BY created_at DESC`,
+        [req.user.id],
+      ),
+      fetchWorldwideGithubMatches(proposal),
+    ]);
+
+    const result = evaluateThreeScopeSimilarity({
+      proposal,
+      studentCollegeId: req.user.college_id,
+      excludeProjectId: validProjectId,
+      dbProjects: projectsResult.rows,
+      externalReferences: externalResult.rows,
+      worldwideGithubProjects: worldwideResult.repositories,
+      worldwideWarning: worldwideResult.warning,
+    });
+
+    res.json({
+      data: result,
+      error: null,
+    });
+  }),
+);
+
+
 app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile, requireAuth, requireRole('student'), asyncRoute(async (req, res) => {
-  const { p_project_id: projectId, p_demo_url: demoUrl, p_report_path: reportPath, p_demo_video_path: videoPath } = req.body || {};
+  const {
+    p_project_id: projectId,
+    p_demo_url: demoUrl,
+    p_report_path: reportPath,
+    p_demo_video_path: videoPath,
+  } = req.body || {};
+
   let parsedDemoUrl;
+
   try {
     parsedDemoUrl = new URL(String(demoUrl || ''));
   } catch {
     throw httpError(400, 'Enter a valid HTTP or HTTPS demo link.');
   }
+
   if (!['http:', 'https:'].includes(parsedDemoUrl.protocol) || !parsedDemoUrl.hostname) {
     throw httpError(400, 'Enter a valid HTTP or HTTPS demo link.');
   }
+
   if (typeof projectId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(projectId)) {
     throw httpError(400, 'Invalid project id.');
   }
+
   if (typeof reportPath !== 'string' || typeof videoPath !== 'string' || reportPath === videoPath) {
     throw httpError(400, 'Upload a separate report and demo video before submitting.');
   }
+
   const client = await pool.connect();
+  let transactionOpen = false;
+
   try {
     await client.query('BEGIN');
+    transactionOpen = true;
+
     const { rows } = await client.query(
-      `SELECT id, status FROM projects
+      `SELECT id, status
+         FROM projects
         WHERE id = $1 AND student_id = $2
         FOR UPDATE`,
       [projectId, req.user.id],
     );
+
     if (!rows[0] || !['approved', 'changes_requested'].includes(rows[0].status)) {
       throw httpError(409, 'Project not found or not ready for final submission.');
     }
+
     const fileResult = await client.query(
       `SELECT storage_key, content_type
          FROM project_files
-        WHERE project_id = $1 AND owner_id = $2
+        WHERE project_id = $1
+          AND owner_id = $2
           AND storage_key = ANY($3::text[])`,
       [projectId, req.user.id, [reportPath, videoPath]],
     );
-    if (fileResult.rowCount !== 2) throw httpError(400, 'Upload both final files before submitting.');
-    if (!fileResult.rows.some((file) => file.storage_key === reportPath && ['application/pdf', 'application/msword', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'].includes(file.content_type))) {
+
+    if (fileResult.rowCount !== 2) {
+      throw httpError(400, 'Upload both final files before submitting.');
+    }
+
+    const reportFile = fileResult.rows.find(
+      (file) => file.storage_key === reportPath,
+    );
+
+    const videoFile = fileResult.rows.find(
+      (file) => file.storage_key === videoPath,
+    );
+
+    if (
+      !reportFile ||
+      ![
+        'application/pdf',
+        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+      ].includes(reportFile.content_type)
+    ) {
       throw httpError(400, 'The report file is invalid.');
     }
-    if (!fileResult.rows.some((file) => file.storage_key === videoPath && file.content_type.startsWith('video/'))) {
+
+    if (!videoFile || !videoFile.content_type.startsWith('video/')) {
       throw httpError(400, 'The demo video file is invalid.');
     }
+
+    // Extract the submitted report.
+    const reportBuffer = await getStorageObjectBuffer(reportPath);
+
+    const submittedText = await extractReportText(
+      reportBuffer,
+      reportFile.content_type,
+    );
+
+    // Retrieve reports from all colleges and shared online references.
+    const sources = await loadSimilaritySources(
+      client,
+      projectId,
+      req.user.id,
+    );
+
+    // Calculate similarity.
+    const similarityResult = compareReportAgainstSources(
+      submittedText,
+      sources,
+    );
+    console.log('SIMILARITY CHECK:', {
+      percentage: similarityResult.overallSimilarity,
+      blocked: similarityResult.submissionBlocked,
+    });
+
+    // Save the similarity check and matching evidence.
+    const similarityCheckId = await saveSimilarityCheck(
+      client,
+      projectId,
+      reportPath,
+      similarityResult,
+    );
+
+    // Commit the similarity result even when submission is blocked.
+    if (similarityResult.submissionBlocked) {
+      await client.query('COMMIT');
+      transactionOpen = false;
+
+      throw httpError(
+        409,
+        `Final submission blocked. Report similarity is ${similarityResult.overallSimilarity}%, which exceeds the 90% limit. Review the matching sources.`,
+        'similarity_threshold_exceeded',
+      );
+    }
+
+    // Only submit when similarity is 90% or lower.
     await client.query(
       `UPDATE projects
-          SET demo_url = $1, report_path = $2, demo_video_path = $3,
-              status = 'submitted', updated_at = NOW()
+          SET demo_url = $1,
+              report_path = $2,
+              demo_video_path = $3,
+              status = 'submitted',
+              updated_at = NOW()
         WHERE id = $4`,
-      [parsedDemoUrl.toString(), reportPath, videoPath, projectId],
+      [
+        parsedDemoUrl.toString(),
+        reportPath,
+        videoPath,
+        projectId,
+      ],
     );
+
     await client.query('COMMIT');
-    res.json({ data: null, error: null });
+    transactionOpen = false;
+
+    res.json({
+      data: {
+        similarityCheckId,
+        overallSimilarity: similarityResult.overallSimilarity,
+        submissionBlocked: false,
+      },
+      error: null,
+    });
+
   } catch (error) {
-    await client.query('ROLLBACK');
+    if (transactionOpen) {
+      await client.query('ROLLBACK');
+    }
+
     throw error;
+
   } finally {
     client.release();
   }
 }));
+
 
 const diskStorage = multer.diskStorage({
   destination(_req, _file, callback) {
@@ -1329,6 +1958,83 @@ app.patch('/api/admin/profiles/:profileId/status', authOptional, loadAuthenticat
   res.json({ user: safeUser(rows[0]) });
 }));
 
+app.delete('/api/projects/:projectId', authOptional, loadAuthenticatedProfile, requireAuth, asyncRoute(async (req, res) => {
+  const projectId = req.params.projectId;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(projectId)) {
+    throw httpError(400, 'Invalid project id.');
+  }
+
+  const client = await pool.connect();
+  let transactionOpen = false;
+  let deletedProject = null;
+  let storageKeys = [];
+
+  try {
+    await client.query('BEGIN');
+    transactionOpen = true;
+
+    const { rows: projectRows } = await client.query(
+      `SELECT id, title, student_id, faculty_guide_id, report_path, demo_video_path
+         FROM projects
+        WHERE id = $1
+        FOR UPDATE`,
+      [projectId],
+    );
+
+    const project = projectRows[0];
+    if (!project) {
+      throw httpError(404, 'Project not found.');
+    }
+
+    const canDelete = req.user.role === 'admin'
+      || (req.user.role === 'student' && project.student_id === req.user.id)
+      || (req.user.role === 'faculty' && project.faculty_guide_id === req.user.id);
+
+    if (!canDelete) {
+      throw httpError(403, 'You do not have permission to delete this project.');
+    }
+
+    const { rows: fileRows } = await client.query(
+      'SELECT storage_key FROM project_files WHERE project_id = $1',
+      [projectId],
+    );
+
+    storageKeys = [...new Set([
+      ...fileRows.map((row) => row.storage_key),
+      project.report_path,
+      project.demo_video_path,
+    ].filter(Boolean))];
+
+    const { rows: deletedRows } = await client.query(
+      'DELETE FROM projects WHERE id = $1 RETURNING id, title',
+      [projectId],
+    );
+    deletedProject = deletedRows[0];
+
+    await client.query('COMMIT');
+    transactionOpen = false;
+  } catch (error) {
+    if (transactionOpen) {
+      await client.query('ROLLBACK');
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  if (storageClient && storageKeys.length > 0) {
+    for (const key of storageKeys) {
+      try {
+        await storageClient.send(new DeleteObjectCommand({ Bucket: storageBucket, Key: key }));
+      } catch (cleanupError) {
+        console.warn('Could not remove storage file during project deletion:', cleanupError.message);
+      }
+    }
+  }
+
+  res.json({ data: { id: deletedProject.id, title: deletedProject.title, deleted: true }, error: null });
+}));
+
 app.patch('/api/admin/projects/:projectId/moderate', authOptional, loadAuthenticatedProfile, requireAuth, requireRole('admin'), asyncRoute(async (req, res) => {
   const projectId = req.params.projectId;
   const status = req.body?.status;
@@ -1355,31 +2061,119 @@ app.patch('/api/admin/projects/:projectId/moderate', authOptional, loadAuthentic
   res.json({ project: rows[0] });
 }));
 
-app.post('/api/admin/faculty', authOptional, loadAuthenticatedProfile, requireAuth, requireRole('admin'), authLimiter, asyncRoute(async (req, res) => {
-  if (!mailer || !process.env.SMTP_FROM) {
-    throw httpError(503, 'Faculty invitations require configured SMTP email delivery.', 'email_not_configured');
+function resolveClientOrigin(req) {
+  const configuredAppUrl = (process.env.APP_URL || '').trim().replace(/\/$/, '');
+  if (configuredAppUrl && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(configuredAppUrl)) {
+    return configuredAppUrl;
   }
+  const origin = req.get('origin');
+  if (origin && (allowedOrigins.includes(origin) || isDevelopmentLocalOrigin(origin))) {
+    return origin.replace(/\/$/, '');
+  }
+  return appUrl;
+}
+
+function resolveInviteUrls(req, token) {
+  const baseOrigin = resolveClientOrigin(req);
+  const encoded = encodeURIComponent(token);
+  const inviteUrl = `${baseOrigin}/#/register?invite=${encoded}`;
+  let mobileInviteUrl = inviteUrl;
+
+  if (development) {
+    try {
+      const parsed = new URL(baseOrigin);
+      if (['127.0.0.1', 'localhost'].includes(parsed.hostname.toLowerCase())) {
+        const lanIp = getLanIpv4Addresses()[0];
+        if (lanIp) {
+          const portSuffix = parsed.port ? `:${parsed.port}` : '';
+          mobileInviteUrl = `${parsed.protocol}//${lanIp}${portSuffix}/#/register?invite=${encoded}`;
+        }
+      }
+    } catch {
+      // Keep default inviteUrl
+    }
+  }
+
+  return {
+    inviteUrl,
+    mobileInviteUrl,
+    preferredShareUrl: mobileInviteUrl !== inviteUrl ? mobileInviteUrl : inviteUrl,
+  };
+}
+
+app.get('/api/admin/mail-status', authOptional, loadAuthenticatedProfile, requireAuth, requireRole('admin'), (req, res) => {
+  const lanIps = development ? getLanIpv4Addresses() : [];
+  const baseOrigin = resolveClientOrigin(req);
+  let portSuffix = ':5173';
+  try {
+    const parsed = new URL(baseOrigin);
+    portSuffix = parsed.port ? `:${parsed.port}` : '';
+  } catch {
+    portSuffix = ':5173';
+  }
+  res.json({
+    data: {
+      smtpConfigured: isSmtpConfigured(),
+      inAppInboxEnabled: true,
+      lanUrls: lanIps.map((ip) => `http://${ip}${portSuffix}`),
+    },
+    error: null,
+  });
+});
+
+app.post('/api/admin/faculty', authOptional, loadAuthenticatedProfile, requireAuth, requireRole('admin'), authLimiter, asyncRoute(async (req, res) => {
   const fullName = String(req.body?.full_name || '').trim();
   const email = String(req.body?.email || '').trim().toLowerCase();
   const collegeId = Number(req.body?.college_id);
   if (fullName.length < 2 || fullName.length > 120) throw httpError(400, 'Enter a valid faculty name.');
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw httpError(400, 'Enter a valid email address.');
   if (!Number.isSafeInteger(collegeId) || collegeId < 1) throw httpError(400, 'Select a college.');
-  const college = await pool.query('SELECT id FROM colleges WHERE id = $1', [collegeId]);
+  const college = await pool.query('SELECT id, college_name FROM colleges WHERE id = $1', [collegeId]);
   if (!college.rowCount) throw httpError(400, 'The selected college does not exist.');
 
   const client = await pool.connect();
   let profile;
   let token;
+  let refreshedPending = false;
   try {
     await client.query('BEGIN');
-    const { rows } = await client.query(
-      `INSERT INTO profiles (email, full_name, role, college_id, status)
-       VALUES ($1, $2, 'faculty', $3, 'Pending')
-       RETURNING id, email`,
-      [email, fullName, collegeId],
+    const existingRes = await client.query(
+      `SELECT id, email, role, status, auth_user_id
+         FROM profiles
+        WHERE LOWER(email) = $1
+        FOR UPDATE`,
+      [email],
     );
-    profile = rows[0];
+
+    if (existingRes.rows[0]) {
+      const existing = existingRes.rows[0];
+      if (existing.role === 'faculty' && existing.status === 'Pending' && !existing.auth_user_id) {
+        const { rows: updatedRows } = await client.query(
+          `UPDATE profiles
+              SET full_name = $1, college_id = $2
+            WHERE id = $3
+            RETURNING id, email, full_name`,
+          [fullName, collegeId, existing.id],
+        );
+        profile = updatedRows[0];
+        await client.query(
+          "DELETE FROM email_tokens WHERE profile_id = $1 AND purpose = 'invite'",
+          [profile.id],
+        );
+        refreshedPending = true;
+      } else {
+        throw httpError(409, 'An account already uses this email address.');
+      }
+    } else {
+      const { rows } = await client.query(
+        `INSERT INTO profiles (email, full_name, role, college_id, status)
+         VALUES ($1, $2, 'faculty', $3, 'Pending')
+         RETURNING id, email, full_name`,
+        [email, fullName, collegeId],
+      );
+      profile = rows[0];
+    }
+
     token = makeOneTimeToken();
     await client.query(
       `INSERT INTO email_tokens (profile_id, token_hash, purpose, expires_at)
@@ -1394,19 +2188,209 @@ app.post('/api/admin/faculty', authOptional, loadAuthenticatedProfile, requireAu
   } finally {
     client.release();
   }
-  const inviteUrl = `${appUrl}/#/register?invite=${encodeURIComponent(token)}`;
-  try {
-    await sendMail({
-      to: profile.email,
-      subject: 'Your ProjectVault faculty invitation',
-      text: `Accept your ProjectVault faculty invitation within 24 hours and create your Neon Auth account: ${inviteUrl}`,
-      html: `<p>You have been invited to ProjectVault. Accept within 24 hours and create your Neon Auth account:</p><p><a href="${inviteUrl}">Accept faculty invitation</a></p>`,
-    });
-  } catch (error) {
-    console.error('Faculty invitation email delivery failed:', error.message);
-    throw error;
+
+  const { inviteUrl, mobileInviteUrl, preferredShareUrl } = resolveInviteUrls(req, token);
+  const collegeName = college.rows[0].college_name;
+  const subject = 'Your ProjectVault Faculty Invitation';
+  const text = `Hello ${fullName},\n\nYou have been invited to join ${collegeName} on ProjectVault as a Faculty Guide.\n\nAccept your invitation within 24 hours and set up your account here:\n${preferredShareUrl}\n\nRegards,\n${req.user.full_name || 'ProjectVault Administrator'}`;
+  const html = `<p>Hello <strong>${fullName.replace(/</g, '&lt;')}</strong>,</p><p>You have been invited to join <strong>${collegeName.replace(/</g, '&lt;')}</strong> on ProjectVault as a Faculty Guide.</p><p>Accept your invitation within 24 hours and create your account:</p><p><a href="${preferredShareUrl}">Accept Faculty Invitation</a></p>`;
+
+  const delivery = await deliverMailAndInbox({
+    recipientId: profile.id,
+    recipientEmail: profile.email,
+    senderId: req.user.id,
+    senderName: req.user.full_name || 'ProjectVault Administrator',
+    subject,
+    text,
+    html,
+    messageType: 'faculty_invite',
+    actionUrl: preferredShareUrl,
+  });
+
+  res.status(201).json({
+    data: {
+      message: delivery.emailSent
+        ? `Invitation email sent to ${profile.email}.`
+        : `Invitation created for ${profile.email}. Share the invite link or send via Gmail/Mail app.`,
+      refreshedPending,
+      inviteUrl,
+      mobileInviteUrl,
+      recipientEmail: profile.email,
+      ...delivery,
+    },
+    error: null,
+  });
+}));
+
+app.post('/api/admin/faculty/:profileId/resend-invite', authOptional, loadAuthenticatedProfile, requireAuth, requireRole('admin'), authLimiter, asyncRoute(async (req, res) => {
+  const profileId = req.params.profileId;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(profileId)) {
+    throw httpError(400, 'Invalid profile id.');
   }
-  res.status(201).json({ data: { message: 'Faculty invitation sent.' }, error: null });
+
+  const client = await pool.connect();
+  let profile;
+  let token;
+  try {
+    await client.query('BEGIN');
+    const { rows } = await client.query(
+      `SELECT p.id, p.email, p.full_name, p.role, p.status, p.auth_user_id, c.college_name
+         FROM profiles p
+         LEFT JOIN colleges c ON c.id = p.college_id
+        WHERE p.id = $1
+        FOR UPDATE OF p`,
+      [profileId],
+    );
+    profile = rows[0];
+    if (!profile || profile.role !== 'faculty' || profile.status !== 'Pending' || profile.auth_user_id) {
+      throw httpError(409, 'Only an invited faculty account awaiting registration can receive a new invite link.');
+    }
+
+    await client.query(
+      "DELETE FROM email_tokens WHERE profile_id = $1 AND purpose = 'invite'",
+      [profile.id],
+    );
+    token = makeOneTimeToken();
+    await client.query(
+      `INSERT INTO email_tokens (profile_id, token_hash, purpose, expires_at)
+       VALUES ($1, $2, 'invite', NOW() + INTERVAL '24 hours')`,
+      [profile.id, sha256(token)],
+    );
+    await client.query('COMMIT');
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  const { inviteUrl, mobileInviteUrl, preferredShareUrl } = resolveInviteUrls(req, token);
+  const subject = 'Your ProjectVault Faculty Invitation (Reminder)';
+  const text = `Hello ${profile.full_name},\n\nHere is your updated invitation link for ${profile.college_name || 'your college'} on ProjectVault (valid for 24 hours):\n${preferredShareUrl}\n\nRegards,\n${req.user.full_name || 'ProjectVault Administrator'}`;
+  const html = `<p>Hello <strong>${profile.full_name.replace(/</g, '&lt;')}</strong>,</p><p>Here is your updated faculty invitation link for ProjectVault (valid for 24 hours):</p><p><a href="${preferredShareUrl}">Accept Faculty Invitation</a></p>`;
+
+  const delivery = await deliverMailAndInbox({
+    recipientId: profile.id,
+    recipientEmail: profile.email,
+    senderId: req.user.id,
+    senderName: req.user.full_name || 'ProjectVault Administrator',
+    subject,
+    text,
+    html,
+    messageType: 'faculty_invite',
+    actionUrl: preferredShareUrl,
+  });
+
+  res.json({
+    data: {
+      message: delivery.emailSent
+        ? `Updated invitation email sent to ${profile.email}.`
+        : `Updated invitation link generated for ${profile.email}.`,
+      inviteUrl,
+      mobileInviteUrl,
+      recipientEmail: profile.email,
+      ...delivery,
+    },
+    error: null,
+  });
+}));
+
+app.post('/api/admin/send-mail', authOptional, loadAuthenticatedProfile, requireAuth, requireRole('admin'), authLimiter, asyncRoute(async (req, res) => {
+  const recipientId = req.body?.recipientId ? String(req.body.recipientId).trim() : null;
+  const subject = String(req.body?.subject || '').trim();
+  const bodyText = String(req.body?.message || '').trim();
+
+  if (!recipientId || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(recipientId)) {
+    throw httpError(400, 'Select a valid student or faculty recipient.');
+  }
+  if (subject.length < 2 || subject.length > 200) {
+    throw httpError(400, 'Enter a subject between 2 and 200 characters.');
+  }
+  if (bodyText.length < 2 || bodyText.length > 5000) {
+    throw httpError(400, 'Enter a message between 2 and 5000 characters.');
+  }
+
+  const { rows } = await pool.query(
+    'SELECT id, email, full_name, role FROM profiles WHERE id = $1',
+    [recipientId],
+  );
+  const recipient = rows[0];
+  if (!recipient || !recipient.email) {
+    throw httpError(404, 'Recipient account not found.');
+  }
+
+  const escapedBody = bodyText
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/\n/g, '<br />');
+  const html = `<p>Hello <strong>${(recipient.full_name || 'User').replace(/</g, '&lt;')}</strong>,</p><p>${escapedBody}</p><hr /><p style="font-size:12px;color:#666;">Sent via ProjectVault by ${(req.user.full_name || 'Administrator').replace(/</g, '&lt;')}</p>`;
+
+  const delivery = await deliverMailAndInbox({
+    recipientId: recipient.id,
+    recipientEmail: recipient.email,
+    senderId: req.user.id,
+    senderName: req.user.full_name || 'ProjectVault Administrator',
+    subject,
+    text: bodyText,
+    html,
+    messageType: 'admin_notice',
+  });
+
+  res.status(201).json({
+    data: {
+      message: delivery.emailSent
+        ? `Email sent to ${recipient.email} and delivered to their ProjectVault Inbox.`
+        : `Delivered to ${recipient.full_name || recipient.email}'s ProjectVault Inbox. You can also send via Gmail or Mail app below.`,
+      recipientEmail: recipient.email,
+      recipientName: recipient.full_name,
+      recipientRole: recipient.role,
+      ...delivery,
+    },
+    error: null,
+  });
+}));
+
+app.get('/api/messages', authOptional, loadAuthenticatedProfile, requireAuth, asyncRoute(async (req, res) => {
+  await ensureMessagesTable();
+  const { rows } = await pool.query(
+    `SELECT id, recipient_id, recipient_email, sender_name, subject, body, message_type, action_url, email_sent, is_read, created_at
+       FROM account_messages
+      WHERE recipient_id = $1 OR LOWER(recipient_email) = LOWER($2)
+      ORDER BY created_at DESC
+      LIMIT 50`,
+    [req.user.id, req.user.email],
+  );
+  const unreadCount = rows.filter((row) => !row.is_read).length;
+  res.json({ data: { messages: rows, unreadCount }, error: null });
+}));
+
+app.patch('/api/messages/:messageId/read', authOptional, loadAuthenticatedProfile, requireAuth, asyncRoute(async (req, res) => {
+  const messageId = req.params.messageId;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(messageId)) {
+    throw httpError(400, 'Invalid message id.');
+  }
+  await ensureMessagesTable();
+  const { rows } = await pool.query(
+    `UPDATE account_messages
+        SET is_read = TRUE
+      WHERE id = $1 AND (recipient_id = $2 OR LOWER(recipient_email) = LOWER($3))
+      RETURNING id, is_read`,
+    [messageId, req.user.id, req.user.email],
+  );
+  if (!rows[0]) throw httpError(404, 'Message not found.');
+  res.json({ data: rows[0], error: null });
+}));
+
+app.patch('/api/messages/read-all', authOptional, loadAuthenticatedProfile, requireAuth, asyncRoute(async (req, res) => {
+  await ensureMessagesTable();
+  await pool.query(
+    `UPDATE account_messages
+        SET is_read = TRUE
+      WHERE is_read = FALSE AND (recipient_id = $1 OR LOWER(recipient_email) = LOWER($2))`,
+    [req.user.id, req.user.email],
+  );
+  res.json({ data: { ok: true }, error: null });
 }));
 
 app.get('/api/functions/hello', asyncRoute(async (_req, res) => {

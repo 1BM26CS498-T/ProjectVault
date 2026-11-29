@@ -1,6 +1,8 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { supabase } from '../lib/supabase.js';
+import PageBanner from '../components/PageBanner.jsx';
+import { SearchIcon } from '../components/Icons.jsx';
 
 const commonQuestions = [
   {
@@ -24,7 +26,8 @@ export default function FaqPage({ navigate }) {
   const { user } = useAuth();
   const [questions, setQuestions] = useState([]);
   const [question, setQuestion] = useState('');
-  const [openQuestion, setOpenQuestion] = useState('');
+  const [filterQuery, setFilterQuery] = useState('');
+  const [openQuestion, setOpenQuestion] = useState('common-projects');
   const [loading, setLoading] = useState(true);
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState('');
@@ -101,44 +104,67 @@ export default function FaqPage({ navigate }) {
     }
   }
 
-  const allQuestions = [
+  const allQuestions = useMemo(() => [
     ...commonQuestions,
     ...questions.map((item) => ({
       id: item.id,
       question: item.question,
       answer: item.answer,
     })),
-  ];
+  ], [questions]);
+
+  const visibleQuestions = useMemo(() => {
+    const term = filterQuery.trim().toLowerCase();
+    if (!term) return allQuestions;
+    return allQuestions.filter((item) =>
+      `${item.question} ${item.answer}`.toLowerCase().includes(term)
+    );
+  }, [allQuestions, filterQuery]);
 
   return (
-    <div className="mx-auto max-w-5xl space-y-8">
-      <section className="relative isolate overflow-hidden rounded-3xl bg-[#352033] px-6 py-10 text-white shadow-xl sm:px-10">
-        <div
-          aria-hidden="true"
-          className="absolute inset-0 -z-20 bg-cover bg-center opacity-40"
-          style={{ backgroundImage: "url('https://images.unsplash.com/photo-1509062522246-3755977927d7?auto=format&fit=crop&w=1800&q=80')" }}
-        />
-        <div aria-hidden="true" className="absolute inset-0 -z-10 bg-gradient-to-r from-[#352033]/95 via-[#352033]/85 to-[#813f4b]/70" />
-        <p className="text-sm font-bold uppercase tracking-[.16em] text-rose-200">Help & community</p>
-        <h1 className="mt-2 text-3xl font-black sm:text-4xl">Frequently asked questions</h1>
-        <p className="mt-3 max-w-2xl leading-7 text-rose-50">Find an answer or send your question to the ProjectVault admin team. Approved answers become part of the shared FAQ.</p>
-      </section>
-
-      <section className="rounded-3xl border border-stone-200 bg-white p-5 shadow-sm sm:p-8">
-        <div className="mb-5 flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h2 className="text-xl font-black text-slate-950">Answers and guidance</h2>
-            <p className="mt-1 text-sm text-slate-600">Community questions appear here after an admin answers and approves them.</p>
-          </div>
-          <button type="button" onClick={loadQuestions} disabled={loading} className="rounded-lg border border-stone-300 px-3 py-2 text-sm font-bold text-slate-700 hover:bg-stone-50 disabled:opacity-60">
-            {loading ? 'Refreshing…' : 'Refresh'}
+    <div className="mx-auto max-w-5xl space-y-6">
+      <PageBanner
+        eyebrow="Help & Academic Guidance"
+        title="Frequently Asked Questions"
+        subtitle="Find official answers about proposals, project reviews, and file submissions—or submit a new question to the ProjectVault team."
+        image="/images/study-lounge.jpg"
+        actions={
+          <button
+            type="button"
+            onClick={loadQuestions}
+            disabled={loading}
+            className="rounded-xl border border-white/25 bg-white/15 px-4 py-2 text-sm font-semibold text-white backdrop-blur-sm hover:bg-white/25"
+          >
+            {loading ? 'Refreshing…' : 'Refresh Answers'}
           </button>
+        }
+      />
+
+      <section className="pv-card p-5 sm:p-8">
+        <div className="mb-5 flex flex-wrap items-end justify-between gap-4">
+          <div>
+            <h2 className="text-xl font-extrabold text-slate-900">Answers & Guidance</h2>
+            <p className="mt-1 text-sm text-slate-600">
+              Community questions appear here once an administrator reviews and publishes an answer.
+            </p>
+          </div>
+          <label className="relative w-full sm:w-72">
+            <span className="sr-only">Filter FAQ questions</span>
+            <SearchIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={filterQuery}
+              onChange={(event) => setFilterQuery(event.target.value)}
+              placeholder="Search questions..."
+              className="pv-input pl-10"
+            />
+          </label>
         </div>
 
-        {error && <p role="alert" className="mb-4 rounded-xl bg-rose-50 p-4 text-sm text-rose-800">{error}</p>}
+        {error && <p role="alert" className="pv-alert-error mb-4">{error}</p>}
 
-        <div className="divide-y divide-stone-200 rounded-2xl border border-stone-200 px-4">
-          {allQuestions.map(({ id, question: title, answer }) => {
+        <div className="divide-y divide-slate-200/80 rounded-2xl border border-slate-200/90 bg-slate-50/40 px-4 sm:px-5">
+          {visibleQuestions.map(({ id, question: title, answer }) => {
             const isOpen = openQuestion === id;
             const answerId = `faq-answer-${id}`;
 
@@ -149,33 +175,49 @@ export default function FaqPage({ navigate }) {
                   aria-expanded={isOpen}
                   aria-controls={answerId}
                   onClick={() => setOpenQuestion(isOpen ? '' : id)}
-                  className="flex w-full items-center justify-between gap-4 py-5 text-left font-bold text-slate-900 hover:text-[#a84448]"
+                  className="flex w-full items-center justify-between gap-4 py-5 text-left text-sm font-bold text-slate-900 hover:text-brand-700 sm:text-base"
                 >
-                  {title}
-                  <span className={`grid h-8 w-8 shrink-0 place-items-center rounded-full bg-rose-50 text-lg text-[#a84448] transition-transform ${isOpen ? 'rotate-45' : ''}`} aria-hidden="true">+</span>
+                  <span>{title}</span>
+                  <span
+                    className={`grid h-8 w-8 shrink-0 place-items-center rounded-full bg-brand-50 text-lg text-brand-700 transition-transform duration-300 ${
+                      isOpen ? 'rotate-45 bg-brand-100' : ''
+                    }`}
+                    aria-hidden="true"
+                  >
+                    +
+                  </span>
                 </button>
-                <p id={answerId} hidden={!isOpen} className="max-w-3xl pb-5 pr-8 leading-7 text-slate-600">{answer}</p>
+                <div id={answerId} data-open={isOpen} className="pv-accordion-content">
+                  <div className="pv-accordion-inner">
+                    <p className="max-w-3xl pb-5 pr-8 text-sm leading-7 text-slate-600">{answer}</p>
+                  </div>
+                </div>
               </div>
             );
           })}
           {loading && <p className="py-4 text-sm text-slate-500">Loading community answers…</p>}
-          {!loading && allQuestions.length === commonQuestions.length && !error && (
-            <p className="py-4 text-sm text-slate-500">No approved community questions yet. Be the first to ask.</p>
+          {!loading && visibleQuestions.length === 0 && (
+            <p className="py-5 text-sm text-slate-500">No questions match your search.</p>
+          )}
+          {!loading && allQuestions.length === commonQuestions.length && !error && !filterQuery && (
+            <p className="py-4 text-xs text-slate-500">No published community questions yet. Be the first to ask below.</p>
           )}
         </div>
       </section>
 
-      <section className="grid gap-6 rounded-3xl bg-[#f7ede8] p-5 ring-1 ring-[#ecd8d2] sm:p-8 md:grid-cols-[.8fr_1.2fr]">
+      <section className="pv-card pv-dot-grid grid gap-6 bg-gradient-to-br from-brand-50/70 via-[#fcfcfd] to-sage-50/70 p-6 sm:p-8 md:grid-cols-[.8fr_1.2fr]">
         <div>
-          <p className="text-sm font-extrabold uppercase tracking-[.14em] text-[#9a4140]">Ask ProjectVault</p>
-          <h2 className="mt-2 text-2xl font-black text-slate-950">Can’t find your answer?</h2>
-          <p className="mt-2 leading-6 text-slate-600">Send your question to the admin team. It stays private until it has been reviewed and answered.</p>
+          <p className="text-xs font-extrabold uppercase tracking-[0.16em] text-brand-700">Ask ProjectVault</p>
+          <h2 className="mt-2 text-2xl font-extrabold text-slate-900">Can’t find your answer?</h2>
+          <p className="mt-2 text-sm leading-6 text-slate-600">
+            Send your question directly to the ProjectVault admin team. It remains private until reviewed and answered.
+          </p>
         </div>
         <div>
-          {message && <p role="status" className="mb-3 rounded-xl bg-white p-3 text-sm text-emerald-800">{message}</p>}
+          {message && <p role="status" className="pv-alert-success mb-3">{message}</p>}
           {user ? (
             <form onSubmit={submitQuestion}>
-              <label htmlFor="community-question" className="mb-2 block text-sm font-bold text-slate-800">Your question</label>
+              <label htmlFor="community-question" className="pv-label">Your question</label>
               <textarea
                 id="community-question"
                 value={question}
@@ -185,19 +227,22 @@ export default function FaqPage({ navigate }) {
                 rows={4}
                 required
                 placeholder="What would you like to know?"
-                className="w-full resize-y rounded-xl border border-stone-300 bg-white p-4 text-sm focus:border-[#a84448]"
+                className="pv-input resize-y bg-white"
               />
               <div className="mt-3 flex flex-wrap items-center justify-between gap-3">
                 <span className="text-xs text-slate-500">{question.length}/1500 characters</span>
-                <button type="submit" disabled={submitting} className="rounded-xl bg-[#873d4a] px-5 py-3 font-bold text-white hover:bg-[#71323d] disabled:opacity-60">
-                  {submitting ? 'Sending…' : 'Send question'}
+                <button type="submit" disabled={submitting} className="pv-btn-primary">
+                  {submitting ? 'Sending…' : 'Send Question'}
                 </button>
               </div>
             </form>
           ) : (
-            <div className="rounded-2xl border border-white bg-white/80 p-5">
-              <p className="font-semibold text-slate-800">Sign in to ask a question.</p>
-              <button onClick={() => navigate('login')} className="mt-3 rounded-lg bg-[#873d4a] px-4 py-2.5 text-sm font-bold text-white hover:bg-[#71323d]">Sign in</button>
+            <div className="pv-card bg-white/90 p-5">
+              <p className="text-sm font-semibold text-slate-800">Sign in to ask a question.</p>
+              <p className="mt-1 text-xs text-slate-500">Questions are tied to your campus profile for moderation.</p>
+              <button type="button" onClick={() => navigate('login')} className="pv-btn-primary mt-4 text-xs">
+                Sign In to Continue
+              </button>
             </div>
           )}
         </div>

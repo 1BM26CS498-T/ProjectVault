@@ -1,149 +1,161 @@
-﻿import { useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase.js';
+import PageBanner from '../components/PageBanner.jsx';
+import ProjectCardSkeleton from '../components/ProjectCardSkeleton.jsx';
+import { CheckBadgeIcon, FolderIcon, GlobeIcon, ShieldIcon } from '../components/Icons.jsx';
 
-const STOP_WORDS = new Set([
-  'the', 'and', 'for', 'with', 'that', 'this', 'from', 'into',
-  'using', 'use', 'used', 'are', 'was', 'were', 'will', 'can',
-  'its', 'our', 'their', 'your', 'has', 'have', 'had', 'not',
-  'but', 'all', 'any', 'each', 'more', 'than', 'project', 'system',
-  'application', 'based', 'which', 'who', 'how', 'what', 'when',
-  'where', 'why', 'a', 'an', 'the', 'to', 'of', 'in', 'on', 'by',
-  'or', 'as', 'at', 'is', 'be', 'it'
-]);
+const SCOPE_META = [
+  {
+    stateKey: 'insideCollege',
+    typeKey: 'inside_college',
+    title: 'Inside College Projects',
+    subtitle: 'Projects submitted inside your own college',
+    Icon: FolderIcon,
+  },
+  {
+    stateKey: 'outsideCollege',
+    typeKey: 'outside_college',
+    title: 'Outside College Projects',
+    subtitle: 'Projects from other participating colleges',
+    Icon: ShieldIcon,
+  },
+  {
+    stateKey: 'worldwide',
+    typeKey: 'worldwide',
+    title: 'Worldwide Projects',
+    subtitle: 'Global GitHub repositories & online references',
+    Icon: GlobeIcon,
+  },
+];
 
-function getTerms(project) {
-  const text = [
-    project.title || '',
-    project.description || '',
-    ...(Array.isArray(project.technologies) ? project.technologies : [])
-  ].join(' ');
-
-  return new Set(
-    text
-      .toLowerCase()
-      .replace(/https?:\/\/\S+/g, ' ')
-      .replace(/[^a-z0-9+#.]+/g, ' ')
-      .split(/\s+/)
-      .map(term => term.trim())
-      .filter(term => term.length > 2 && !STOP_WORDS.has(term))
-  );
+function scoreTone(score) {
+  if (score > 90) {
+    return {
+      pill: 'border-rose-200 bg-rose-50 text-rose-800',
+      bar: 'bg-rose-500',
+    };
+  }
+  if (score > 50) {
+    return {
+      pill: 'border-sand-200 bg-sand-50 text-sand-800',
+      bar: 'bg-sand-500',
+    };
+  }
+  if (score >= 10) {
+    return {
+      pill: 'border-brand-200 bg-brand-50 text-brand-800',
+      bar: 'bg-brand-600',
+    };
+  }
+  return {
+    pill: 'border-sage-200 bg-sage-50 text-sage-800',
+    bar: 'bg-sage-600',
+  };
 }
 
-function compareProjects(proposal, existingProjects) {
-  const proposalTerms = getTerms(proposal);
-
-  return existingProjects.map(project => {
-    const existingTerms = getTerms(project);
-    const sharedTerms = [...proposalTerms].filter(term =>
-      existingTerms.has(term)
-    );
-
-    const unionSize = new Set([
-      ...proposalTerms,
-      ...existingTerms
-    ]).size;
-
-    const titleTerms = getTerms({ title: proposal.title });
-    const existingTitleTerms = getTerms({ title: project.title });
-    const sharedTitleTerms = [...titleTerms].filter(term =>
-      existingTitleTerms.has(term)
-    );
-
-    const titleUnion = new Set([
-      ...titleTerms,
-      ...existingTitleTerms
-    ]).size;
-
-    const textScore = unionSize
-      ? (sharedTerms.length / unionSize) * 100
-      : 0;
-
-    const titleScore = titleUnion
-      ? (sharedTitleTerms.length / titleUnion) * 100
-      : 0;
-
-    const technologySet = new Set(
-      (proposal.technologies || []).map(value => value.toLowerCase().trim())
-    );
-
-    const sharedTechnologies = (project.technologies || []).filter(value =>
-      technologySet.has(value.toLowerCase().trim())
-    );
-
-    // A simple comparison score, not an AI or plagiarism score.
-    const score = Math.round(
-      Math.min(100, textScore * 0.7 + titleScore * 0.3)
-    );
-
-    return {
-      ...project,
-      score,
-      sharedTerms: sharedTerms.slice(0, 10),
-      sharedTechnologies
-    };
-  }).sort((a, b) => b.score - a.score);
+function scopeBadgeLabel(match) {
+  if (match.sourceType === 'inside_college') return 'Inside Your College';
+  if (match.sourceType === 'outside_college') {
+    return match.college ? `Other College · ${match.college}` : 'Outside College';
+  }
+  return match.origin ? `Worldwide · ${match.origin}` : 'Worldwide Project';
 }
 
 export default function SimilarCheckPage({ draftProposal, navigate }) {
-  const [projects, setProjects] = useState([]);
   const [externalProjects, setExternalProjects] = useState([]);
   const [externalUrl, setExternalUrl] = useState('');
   const [externalError, setExternalError] = useState('');
   const [savingExternal, setSavingExternal] = useState(false);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState('');
+  const [loadingRefs, setLoadingRefs] = useState(true);
+
   const [confirmed, setConfirmed] = useState(false);
+  const [results, setResults] = useState([]);
+  const [scopes, setScopes] = useState(null);
+  const [overallSimilarity, setOverallSimilarity] = useState(0);
+  const [submissionBlocked, setSubmissionBlocked] = useState(false);
+  const [activeScopeFilter, setActiveScopeFilter] = useState('all');
 
-  useEffect(() => {
-    let active = true;
+  const [checkingSimilarity, setCheckingSimilarity] = useState(false);
+  const [similarityError, setSimilarityError] = useState('');
+  const [similarityChecked, setSimilarityChecked] = useState(false);
 
-    async function loadProjects() {
-      setLoading(true);
-      setError('');
-
-      if (!supabase) {
-        setError('The ProjectVault API is unavailable.');
-        setLoading(false);
-        return;
-      }
-
-      const [projectResult, externalResult] = await Promise.all([
-        supabase
-          .from('projects')
-          .select('id, title, description, technologies, github_url, status')
-          .in('status', ['approved', 'in_progress', 'submitted', 'verified']),
-        supabase.externalProjects.list(),
-      ]);
-
-      if (!active) return;
-
-      if (projectResult.error) {
-        setError(projectResult.error.message);
-        setProjects([]);
-      } else {
-        setProjects(
-          (projectResult.data || []).filter(
-            project => String(project.id) !== String(draftProposal?.projectId)
-          )
-        );
-      }
-
-      if (externalResult.error) {
-        setExternalError(`Saved online references could not be loaded: ${externalResult.error.message}`);
-        setExternalProjects([]);
-      } else {
-        setExternalProjects(externalResult.data || []);
-      }
-
-      setLoading(false);
+  const loadExternalReferences = useCallback(async () => {
+    setLoadingRefs(true);
+    if (!supabase) {
+      setLoadingRefs(false);
+      return;
     }
 
-    loadProjects();
+    const externalResult = await supabase.externalProjects.list();
+    if (externalResult.error) {
+      setExternalError(`Saved online references could not be loaded: ${externalResult.error.message}`);
+      setExternalProjects([]);
+    } else {
+      setExternalProjects(externalResult.data || []);
+    }
+    setLoadingRefs(false);
+  }, []);
 
-    return () => {
-      active = false;
-    };
-  }, [draftProposal?.projectId]);
+  const checkProposalSimilarity = useCallback(async () => {
+    if (!draftProposal || !supabase) return;
+
+    setCheckingSimilarity(true);
+    setSimilarityError('');
+    setSimilarityChecked(false);
+    setConfirmed(false);
+
+    try {
+      const proposal = {
+        projectId: draftProposal.projectId,
+        title: draftProposal.title,
+        description: [draftProposal.problem, draftProposal.solution].filter(Boolean).join(' '),
+        features: draftProposal.features,
+        technologies: (draftProposal.tech || '')
+          .split(',')
+          .map((value) => value.trim())
+          .filter(Boolean),
+        domain: draftProposal.domain,
+        github_url: draftProposal.github_url || draftProposal.githubUrl || draftProposal.repo || '',
+      };
+
+      const { data, error: simError } = await supabase.proposalSimilarity.check(proposal);
+      if (simError) throw simError;
+
+      setScopes(data?.scopes || null);
+      setOverallSimilarity(data?.overallSimilarity ?? 0);
+      setSubmissionBlocked(Boolean(data?.submissionBlocked));
+      setResults(
+        (data?.matches || []).map((match, index) => ({
+          id: `${match.sourceType}-${match.sourceId || match.sourceUrl || match.sourceTitle}-${index}`,
+          title: match.sourceTitle,
+          score: match.similarityPercentage,
+          sourceType: match.sourceType,
+          origin: match.origin,
+          source_url: match.sourceUrl,
+          college: match.college,
+          stars: match.stars,
+          language: match.language,
+          description: match.description,
+          sharedKeywords: match.sharedKeywords || [],
+        }))
+      );
+      setSimilarityChecked(true);
+    } catch (err) {
+      setSimilarityError(err.message || 'Unable to run the three-scope similarity check.');
+    } finally {
+      setCheckingSimilarity(false);
+    }
+  }, [draftProposal]);
+
+  useEffect(() => {
+    void loadExternalReferences();
+  }, [loadExternalReferences]);
+
+  useEffect(() => {
+    if (draftProposal) {
+      void checkProposalSimilarity();
+    }
+  }, [draftProposal, checkProposalSimilarity]);
 
   async function addExternalProject(event) {
     event.preventDefault();
@@ -152,8 +164,9 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
     try {
       const { data, error: addError } = await supabase.externalProjects.add(externalUrl.trim());
       if (addError) throw addError;
-      setExternalProjects(current => [data, ...current]);
+      setExternalProjects((current) => [data, ...current]);
       setExternalUrl('');
+      await checkProposalSimilarity();
     } catch (addError) {
       setExternalError(addError.message || 'The online project could not be saved.');
     } finally {
@@ -168,81 +181,299 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
       setExternalError(removeError.message || 'The online project could not be removed.');
       return;
     }
-    setExternalProjects(current => current.filter(project => project.id !== referenceId));
+    setExternalProjects((current) => current.filter((project) => project.id !== referenceId));
+    await checkProposalSimilarity();
   }
 
-  const results = useMemo(() => {
-    if (!draftProposal) return [];
-
-    const proposal = {
-      title: draftProposal.title,
-      description: [
-        draftProposal.problem,
-        draftProposal.solution,
-        draftProposal.features,
-        draftProposal.domain
-      ].filter(Boolean).join(' '),
-      technologies: (draftProposal.tech || '')
-        .split(',')
-        .map(value => value.trim())
-        .filter(Boolean)
-    };
-
-    const projectResults = compareProjects(proposal, projects)
-      .map(project => ({ ...project, resultSource: 'ProjectVault' }));
-    const externalResults = compareProjects(proposal, externalProjects.map(project => ({
-      id: `external-${project.id}`,
-      title: project.title,
-      description: project.content_text,
-      technologies: [],
-      source_url: project.source_url,
-      source_type: project.source_type,
-    }))).map(project => ({ ...project, resultSource: 'Saved online reference' }));
-    return [...projectResults, ...externalResults].sort((a, b) => b.score - a.score);
-  }, [draftProposal, externalProjects, projects]);
+  const filteredMatches = useMemo(() => {
+    if (activeScopeFilter === 'all') return results;
+    return results.filter((item) => item.sourceType === activeScopeFilter);
+  }, [results, activeScopeFilter]);
 
   if (!draftProposal) {
     return (
-      <section className="rounded-2xl border bg-white p-7">
-        <h1 className="text-2xl font-bold">Similar Project Check</h1>
-        <p className="mt-3 text-slate-600">No proposal draft found.</p>
-        <button
-          onClick={() => navigate('propose')}
-          className="mt-4 rounded-lg bg-vio px-4 py-2 text-white"
-        >
-          Create proposal
-        </button>
-      </section>
+      <div className="mx-auto max-w-3xl space-y-6">
+        <PageBanner
+          eyebrow="Step 2 · 3-Scope Similarity Check"
+          title="Three-Level Similarity Checker"
+          subtitle="Compare your proposal inside your college, outside your college (other colleges), and worldwide."
+          image="/images/research-desk.jpg"
+          compact
+        />
+        <section className="pv-card p-8 text-center">
+          <h2 className="text-xl font-extrabold text-slate-900">No Proposal Draft Found</h2>
+          <p className="mt-2 text-sm text-slate-600">
+            Create a project proposal first so ProjectVault can run all three similarity checks.
+          </p>
+          <button type="button" onClick={() => navigate('propose')} className="pv-btn-primary mt-5">
+            Create Proposal
+          </button>
+        </section>
+      </div>
     );
   }
 
   return (
-    <section className="space-y-6">
-      <div>
-        <h1 className="text-2xl font-bold text-navy">Similar Project Checker</h1>
-        <p className="mt-2 text-sm text-slate-600">
-          Compare your idea with existing visible projects before proceeding.
-          Similarity scores are basic text comparisons, not plagiarism detection.
-        </p>
-      </div>
+    <div className="mx-auto max-w-5xl space-y-6">
+      <PageBanner
+        eyebrow="Step 2 · Three-Scope Originality Check"
+        title="Inside College, Outside College & Worldwide Check"
+        subtitle="Your proposal is checked across three distinct scopes: within your own college, across other participating colleges, and across worldwide GitHub & online projects."
+        image="/images/research-desk.jpg"
+        compact
+        actions={
+          <button
+            type="button"
+            onClick={checkProposalSimilarity}
+            disabled={checkingSimilarity}
+            className="rounded-xl bg-sage-100 px-4 py-2.5 text-sm font-bold text-slate-900 shadow-sm hover:bg-white disabled:opacity-60"
+          >
+            {checkingSimilarity ? 'Checking All 3 Scopes…' : 'Re-run All 3 Checks'}
+          </button>
+        }
+      />
 
-      <div className="rounded-xl border bg-white p-5">
-        <h2 className="text-xl font-bold">{draftProposal.title}</h2>
-        <p className="mt-3 whitespace-pre-line text-sm leading-6 text-slate-700">
+      {/* Draft Summary */}
+      <div className="pv-card p-6">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div>
+            <p className="pv-label">Active Proposal Draft</p>
+            <h2 className="text-xl font-extrabold text-slate-900">{draftProposal.title}</h2>
+          </div>
+          {similarityChecked && (
+            <span className={`rounded-full border px-3.5 py-1 text-xs font-bold ${scoreTone(overallSimilarity).pill}`}>
+              Peak Similarity: {overallSimilarity}%
+            </span>
+          )}
+        </div>
+        <p className="mt-3 whitespace-pre-line text-sm leading-6 text-slate-600">
           {[
             draftProposal.problem && `Problem: ${draftProposal.problem}`,
             draftProposal.solution && `Solution: ${draftProposal.solution}`,
             draftProposal.features && `Features: ${draftProposal.features}`,
-            draftProposal.tech && `Technologies: ${draftProposal.tech}`
-          ].filter(Boolean).join('\n\n')}
+            draftProposal.tech && `Technologies: ${draftProposal.tech}`,
+          ]
+            .filter(Boolean)
+            .join('\n\n')}
         </p>
       </div>
 
-      <div className="rounded-xl border bg-white p-5">
-        <h2 className="text-lg font-bold">Add an online project reference</h2>
-        <p className="mt-2 text-sm leading-6 text-slate-600">
-          Add a public website, a public GitHub repository, or a direct text, Markdown, or PDF documentation URL. ProjectVault saves the readable text to your private reference library for future comparisons.
+      {/* Three Similarity Check Scope Cards */}
+      <section aria-label="Three similarity check scopes" className="grid gap-4 md:grid-cols-3">
+        {SCOPE_META.map((meta, index) => {
+          const scopeData = scopes?.[meta.stateKey];
+          const highest = scopeData?.highestSimilarity ?? 0;
+          const tone = scoreTone(highest);
+          const IconComp = meta.Icon;
+          const isSelected = activeScopeFilter === meta.typeKey;
+
+          return (
+            <button
+              key={meta.typeKey}
+              type="button"
+              onClick={() => setActiveScopeFilter(isSelected ? 'all' : meta.typeKey)}
+              className={`pv-card pv-card-interactive animate-fade-up flex flex-col p-5 text-left transition-all ${
+                isSelected ? 'border-brand-400 ring-2 ring-brand-200/70' : ''
+              }`}
+              style={{ animationDelay: `${index * 65}ms` }}
+            >
+              <div className="flex items-start justify-between gap-3">
+                <span className="grid h-10 w-10 place-items-center rounded-xl bg-brand-50 text-brand-700">
+                  <IconComp className="h-5 w-5" />
+                </span>
+                <span className={`rounded-full border px-2.5 py-0.5 text-xs font-bold ${tone.pill}`}>
+                  {checkingSimilarity ? 'Checking…' : `${highest}% max`}
+                </span>
+              </div>
+
+              <h3 className="mt-4 text-base font-extrabold text-slate-900">{meta.title}</h3>
+              <p className="mt-1 text-xs leading-5 text-slate-500">{meta.subtitle}</p>
+
+              <div className="mt-4 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                <div
+                  className={`h-full rounded-full transition-all duration-500 ${tone.bar}`}
+                  style={{ width: `${checkingSimilarity ? 35 : Math.min(100, highest)}%` }}
+                />
+              </div>
+
+              <div className="mt-3 flex items-center justify-between text-xs font-semibold text-slate-600">
+                <span>
+                  {scopeData
+                    ? scopeData.checkedCount === 0
+                      ? '0 available right now'
+                      : `${scopeData.checkedCount} checked`
+                    : 'Pending check'}
+                </span>
+                <span>
+                  {scopeData ? `${scopeData.matches?.length || 0} match${(scopeData.matches?.length || 0) === 1 ? '' : 'es'}` : '—'}
+                </span>
+              </div>
+
+              {meta.typeKey === 'outside_college' && scopeData && scopeData.checkedCount === 0 && (
+                <p className="mt-2 text-[11px] leading-4 text-slate-500">
+                  No other colleges have submitted projects in ProjectVault yet.
+                </p>
+              )}
+
+              {scopeData?.warning && (
+                <p className="mt-2 text-[11px] leading-4 text-sand-800">{scopeData.warning}</p>
+              )}
+            </button>
+          );
+        })}
+      </section>
+
+      {/* Similarity Results */}
+      <section className="pv-card p-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 pb-4">
+          <div>
+            <h2 className="text-lg font-extrabold text-slate-900">Similarity Matches</h2>
+            <p className="mt-0.5 text-xs text-slate-500">
+              Click any scope tab below or card above to filter results by Inside College, Outside College, or Worldwide.
+            </p>
+          </div>
+
+          <div className="flex flex-wrap gap-1.5 rounded-xl border border-slate-200 bg-slate-100/80 p-1">
+            {[
+              ['all', `All (${results.length})`],
+              ['inside_college', `Inside College (${scopes?.insideCollege?.matches?.length || 0})`],
+              ['outside_college', `Outside College (${scopes?.outsideCollege?.matches?.length || 0})`],
+              ['worldwide', `Worldwide (${scopes?.worldwide?.matches?.length || 0})`],
+            ].map(([key, label]) => (
+              <button
+                key={key}
+                type="button"
+                onClick={() => setActiveScopeFilter(key)}
+                className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
+                  activeScopeFilter === key
+                    ? 'bg-white text-brand-800 shadow-sm'
+                    : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {similarityError && (
+          <div role="alert" className="pv-alert-error mt-4 flex flex-wrap items-center justify-between gap-3">
+            <span>{similarityError}</span>
+            <button type="button" onClick={checkProposalSimilarity} className="pv-btn-secondary px-3 py-1.5 text-xs">
+              Retry Check
+            </button>
+          </div>
+        )}
+
+        {checkingSimilarity && (
+          <div className="mt-5">
+            <ProjectCardSkeleton count={2} layout="list" />
+          </div>
+        )}
+
+        {!checkingSimilarity && !similarityError && similarityChecked && filteredMatches.length === 0 && (
+          <div className="pv-alert-success mt-5 flex items-center gap-3 p-4">
+            <CheckBadgeIcon className="h-5 w-5 shrink-0 text-sage-700" />
+            <div>
+              <p className="font-bold">
+                {activeScopeFilter === 'outside_college' && scopes?.outsideCollege?.checkedCount === 0
+                  ? 'No outside-college projects available yet'
+                  : 'No significant similarity found in this view'}
+              </p>
+              <p className="mt-0.5 text-xs">
+                {activeScopeFilter === 'outside_college' && scopes?.outsideCollege?.checkedCount === 0
+                  ? 'Outside-college similarity check ran, and 0 projects from other colleges exist in ProjectVault right now.'
+                  : activeScopeFilter === 'all'
+                    ? 'Your proposal scored below threshold across Inside College, Outside College, and Worldwide projects.'
+                    : 'No matches were detected in the selected scope.'}
+              </p>
+            </div>
+          </div>
+        )}
+
+        {!checkingSimilarity && !similarityError && filteredMatches.length > 0 && (
+          <div className="mt-5 space-y-4">
+            {filteredMatches.map((project, index) => {
+              const tone = scoreTone(project.score);
+              return (
+                <article
+                  key={project.id}
+                  className="animate-fade-up rounded-2xl border border-slate-200/90 bg-slate-50/60 p-5"
+                  style={{ animationDelay: `${Math.min(index, 8) * 45}ms` }}
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <span className="inline-block rounded-full border border-slate-200 bg-white px-2.5 py-0.5 text-[11px] font-bold text-slate-600">
+                        {scopeBadgeLabel(project)}
+                      </span>
+                      <h3 className="mt-2 text-base font-extrabold text-slate-900">{project.title}</h3>
+                    </div>
+
+                    <div className="flex items-center gap-2">
+                      {typeof project.stars === 'number' && (
+                        <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-600">
+                          ★ {project.stars.toLocaleString()}
+                        </span>
+                      )}
+                      <span className={`rounded-full border px-3 py-1 text-xs font-bold ${tone.pill}`}>
+                        {project.score}% similarity
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="mt-3 h-1.5 w-full overflow-hidden rounded-full bg-slate-200">
+                    <div
+                      className={`h-full rounded-full transition-all duration-500 ${tone.bar}`}
+                      style={{ width: `${Math.min(100, project.score)}%` }}
+                    />
+                  </div>
+
+                  {project.description && (
+                    <p className="mt-3 line-clamp-3 text-sm leading-6 text-slate-600">
+                      {project.description}
+                    </p>
+                  )}
+
+                  {project.sharedKeywords?.length > 0 && (
+                    <div className="mt-3 flex flex-wrap items-center gap-1.5">
+                      <span className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                        Shared keywords:
+                      </span>
+                      {project.sharedKeywords.map((kw) => (
+                        <span
+                          key={kw}
+                          className="rounded-full border border-brand-200/80 bg-brand-50 px-2.5 py-0.5 text-xs font-semibold text-brand-800"
+                        >
+                          {kw}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+
+                  {project.source_url && (
+                    <a
+                      href={project.source_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="mt-3 inline-block text-xs font-bold text-brand-700 hover:underline"
+                    >
+                      Open Source Repository / Page ↗
+                    </a>
+                  )}
+                </article>
+              );
+            })}
+          </div>
+        )}
+      </section>
+
+      {/* Optional Custom Worldwide Reference Library */}
+      <section className="pv-card p-6">
+        <h2 className="text-lg font-extrabold text-slate-900">Additional Worldwide Web / GitHub References</h2>
+        <p className="mt-1 text-sm leading-6 text-slate-600">
+          Along with automatic live GitHub worldwide search, you can save specific public websites, GitHub repositories, or PDF/Markdown documentation URLs to include in your worldwide check.
         </p>
+
         <form onSubmit={addExternalProject} className="mt-4 flex flex-col gap-3 sm:flex-row">
           <label className="flex-1">
             <span className="sr-only">Public website or GitHub URL</span>
@@ -250,182 +481,128 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
               type="url"
               required
               value={externalUrl}
-              onChange={event => setExternalUrl(event.target.value)}
+              onChange={(event) => setExternalUrl(event.target.value)}
               placeholder="https://github.com/owner/repository or https://example.com"
-              className="w-full rounded-lg border border-slate-300 px-3 py-2 text-sm"
+              className="pv-input"
             />
           </label>
           <button
             type="submit"
-            disabled={savingExternal}
-            className="rounded-lg bg-violet-700 px-4 py-2 font-semibold text-white disabled:opacity-50"
+            disabled={savingExternal || checkingSimilarity}
+            className="pv-btn-secondary"
           >
-            {savingExternal ? 'Reading source…' : 'Save reference'}
+            {savingExternal ? 'Saving…' : 'Add & Re-check'}
           </button>
         </form>
 
         {externalError && (
-          <p role="alert" className="mt-3 rounded-lg bg-rose-50 p-3 text-sm text-rose-700">
+          <p role="alert" className="pv-alert-error mt-3">
             {externalError}
           </p>
         )}
 
-        {externalProjects.length > 0 && (
-          <ul className="mt-4 divide-y divide-slate-100">
-            {externalProjects.map(project => (
-              <li key={project.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
-                <div className="min-w-0">
-                  <p className="font-semibold text-slate-800">{project.title}</p>
-                  <a
-                    href={project.source_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="block truncate text-sm text-violet-700 underline"
+        {!loadingRefs && externalProjects.length > 0 && (
+          <ul className="mt-4 divide-y divide-slate-100 rounded-xl border border-slate-200/80 bg-slate-50/50 px-4">
+            {externalProjects.map((project) => {
+              const matchedRef = results.find(
+                (item) =>
+                  item.sourceType === 'worldwide' &&
+                  item.source_url &&
+                  project.source_url &&
+                  item.source_url.toLowerCase() === project.source_url.toLowerCase(),
+              );
+              return (
+                <li key={project.id} className="flex flex-wrap items-center justify-between gap-3 py-3">
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <p className="text-sm font-bold text-slate-800">{project.title}</p>
+                      {similarityChecked && matchedRef && (
+                        <span className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${scoreTone(matchedRef.score).pill}`}>
+                          Checked · {matchedRef.score}% similarity
+                        </span>
+                      )}
+                    </div>
+                    <a
+                      href={project.source_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="block truncate text-xs text-brand-700 hover:underline"
+                    >
+                      {project.source_url}
+                    </a>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => removeExternalProject(project.id)}
+                    className="pv-btn-secondary px-3 py-1.5 text-xs"
                   >
-                    {project.source_url}
-                  </a>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => removeExternalProject(project.id)}
-                  className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50"
-                >
-                  Remove
-                </button>
-              </li>
-            ))}
+                    Remove
+                  </button>
+                </li>
+              );
+            })}
           </ul>
         )}
-      </div>
+      </section>
 
-      <div className="rounded-xl border bg-white p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-bold">Similarity results</h2>
-          {!loading && (
-            <span className="text-sm text-slate-500">
-              {results.length} project(s) compared
-            </span>
-          )}
-        </div>
-
-        {loading && (
-          <p className="mt-4 text-slate-600">Searching existing projects...</p>
-        )}
-
-        {error && (
-          <div className="mt-4 rounded-lg border border-rose-200 bg-rose-50 p-3 text-sm text-rose-700">
-            Could not search projects: {error}
+      {/* Confirmation & Continue */}
+      <section className="pv-card border-sand-200 bg-sand-50/70 p-6">
+        {submissionBlocked && (
+          <div className="pv-alert-error mb-4">
+            <p className="font-bold">Submission Blocked</p>
+            <p className="mt-1 text-sm">
+              The highest similarity across the three checks is {overallSimilarity}%, which exceeds the permitted 90% limit. Please refine your proposal before continuing.
+            </p>
           </div>
         )}
 
-        {!loading && !error && results.length === 0 && (
-          <p className="mt-4 text-slate-600">
-            No other visible approved or completed projects were found to compare.
-          </p>
-        )}
-
-        {!loading && !error && results.length > 0 && (
-          <div className="mt-4 space-y-4">
-            {results.map(project => (
-              <article key={project.id} className="rounded-lg border p-4">
-                <div className="flex flex-wrap items-start justify-between gap-3">
-                  <div>
-                    <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">{project.resultSource}</p>
-                    <h3 className="font-bold">{project.title}</h3>
-                  </div>
-                  <span className="rounded-full bg-indigo-50 px-3 py-1 text-sm font-semibold text-indigo-800">
-                    {project.score}% text similarity
-                  </span>
-                </div>
-
-                <p className="mt-2 whitespace-pre-line text-sm leading-6 text-slate-600">
-                  {project.description
-                    ? `${project.description.slice(0, 600)}${project.description.length > 600 ? '…' : ''}`
-                    : 'No description provided.'}
-                </p>
-
-                {project.sharedTerms.length > 0 && (
-                  <div className="mt-3">
-                    <p className="text-xs font-bold uppercase text-slate-500">
-                      Shared terms
-                    </p>
-                    <div className="mt-2 flex flex-wrap gap-2">
-                      {project.sharedTerms.map(term => (
-                        <span
-                          key={term}
-                          className="rounded-md bg-slate-100 px-2 py-1 text-xs text-slate-700"
-                        >
-                          {term}
-                        </span>
-                      ))}
-                    </div>
-                  </div>
-                )}
-
-                {project.sharedTechnologies.length > 0 && (
-                  <p className="mt-3 text-sm text-slate-600">
-                    Shared technologies: {project.sharedTechnologies.join(', ')}
-                  </p>
-                )}
-
-                {(project.github_url || project.source_url) && (
-                  <a
-                    href={project.source_url || project.github_url}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="mt-3 inline-block font-semibold text-violet-700 underline"
-                  >
-                    {project.source_url ? 'Open online source ↗' : 'View GitHub Repository ↗'}
-                  </a>
-                )}
-              </article>
-            ))}
-          </div>
-        )}
-      </div>
-
-      <div className="rounded-xl border border-amber-200 bg-amber-50 p-5">
-        <p className="text-sm leading-6 text-amber-900">
-          A high score indicates shared wording or keywords, not necessarily
-          duplicate functionality. Review the results and discuss any concerns
-          with your faculty guide.
+        <p className="text-sm leading-6 text-sand-900">
+          Similarity percentages reflect overlapping keywords, technologies, and phrasing across Inside College, Outside College, and Worldwide sources. Review any close matches with your faculty guide.
         </p>
 
-        <label className="mt-4 flex items-start gap-3 text-sm text-slate-700">
+        <label className="mt-4 flex items-start gap-3 text-sm font-medium text-slate-700">
           <input
             type="checkbox"
             checked={confirmed}
-            onChange={event => setConfirmed(event.target.checked)}
-            className="mt-1"
+            onChange={(event) => setConfirmed(event.target.checked)}
+            className="mt-1 h-4 w-4 rounded border-slate-300"
           />
           <span>
-            I reviewed the similarity results and am ready to continue with
-            my proposal.
+            I have reviewed the Inside College, Outside College, and Worldwide similarity results and am ready to continue.
           </span>
         </label>
 
         <div className="mt-5 flex flex-wrap gap-3">
           <button
-            disabled={!confirmed}
+            type="button"
+            disabled={
+              !confirmed ||
+              !similarityChecked ||
+              checkingSimilarity ||
+              submissionBlocked ||
+              !!similarityError
+            }
             onClick={() => navigate('dashboard')}
-            className="rounded-lg bg-vio px-4 py-2 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+            className="pv-btn-primary"
           >
-            Continue
+            Continue to Dashboard
           </button>
           <button
+            type="button"
             onClick={() => navigate('propose')}
-            className="rounded-lg border border-slate-300 bg-white px-4 py-2 font-semibold"
+            className="pv-btn-secondary"
           >
             Edit Proposal
           </button>
           <button
+            type="button"
             onClick={() => navigate('my-projects')}
-            className="rounded-lg border border-slate-300 bg-white px-4 py-2 font-semibold"
+            className="pv-btn-secondary"
           >
             View My Projects
           </button>
         </div>
-      </div>
-    </section>
+      </section>
+    </div>
   );
 }

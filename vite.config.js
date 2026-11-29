@@ -3,7 +3,7 @@ import react from '@vitejs/plugin-react';
 
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
-  const apiUrl = (env.VITE_API_URL || 'http://127.0.0.1:4000').replace(/\/$/, '');
+  const apiUrl = (env.VITE_API_URL || '').replace(/\/$/, '');
   return {
     root: 'frontend',
     envDir: '..',
@@ -11,11 +11,13 @@ export default defineConfig(({ mode }) => {
     define: {
       'import.meta.env.VITE_NEON_AUTH_URL': JSON.stringify(
         env.VITE_NEON_AUTH_URL
-          || (mode === 'development' ? `${apiUrl}/api/neon-auth` : env.NEON_AUTH_BASE_URL || ''),
+          || (mode === 'development'
+            ? (apiUrl ? `${apiUrl}/api/neon-auth` : '/api/neon-auth')
+            : env.NEON_AUTH_BASE_URL || ''),
       ),
     },
     server: {
-      host: '127.0.0.1',
+      host: true,
       proxy: {
         '/api': {
           target: 'http://127.0.0.1:4000',

@@ -229,6 +229,32 @@ export const supabase = {
       }
     },
   },
+  projects: {
+    async delete(projectId) {
+      try {
+        const payload = await request(`/projects/${encodeURIComponent(projectId)}`, {
+          method: 'DELETE',
+        });
+        return { data: payload.data, error: null };
+      } catch (error) {
+        return { data: null, error };
+      }
+    },
+  },
+  proposalSimilarity: {
+  async check(proposal) {
+    try {
+      const payload = await request('/projects/check-proposal-similarity', {
+        method: 'POST',
+        body: proposal,
+      });
+
+      return { data: payload.data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+},
   from(table) {
     return new TableQuery(table);
   },
@@ -288,7 +314,69 @@ export const supabase = {
       }
     },
   },
+  messages: {
+    async list() {
+      try {
+        const payload = await request('/messages');
+        return { data: payload.data, error: null };
+      } catch (error) {
+        return { data: null, error };
+      }
+    },
+    async markRead(messageId) {
+      try {
+        const payload = await request(`/messages/${encodeURIComponent(messageId)}/read`, {
+          method: 'PATCH',
+          body: {},
+        });
+        return { data: payload.data, error: null };
+      } catch (error) {
+        return { data: null, error };
+      }
+    },
+    async markAllRead() {
+      try {
+        const payload = await request('/messages/read-all', {
+          method: 'PATCH',
+          body: {},
+        });
+        return { data: payload.data, error: null };
+      } catch (error) {
+        return { data: null, error };
+      }
+    },
+  },
   admin: {
+    async getMailStatus() {
+      try {
+        const payload = await request('/admin/mail-status');
+        return { data: payload.data, error: null };
+      } catch (error) {
+        return { data: null, error };
+      }
+    },
+    async resendFacultyInvite(profileId) {
+      try {
+        const payload = await request(`/admin/faculty/${encodeURIComponent(profileId)}/resend-invite`, {
+          method: 'POST',
+          body: {},
+        });
+        return { data: payload.data, error: null };
+      } catch (error) {
+        return { data: null, error };
+      }
+    },
+    async sendMail({ recipientId, subject, message }) {
+      try {
+        const payload = await request('/admin/send-mail', {
+          method: 'POST',
+          body: { recipientId, subject, message },
+        });
+        return { data: payload.data, error: null };
+      } catch (error) {
+        return { data: null, error };
+      }
+    },
     async approveFaculty(profileId) {
       try {
         const payload = await request(`/admin/faculty/${encodeURIComponent(profileId)}/approve`, {

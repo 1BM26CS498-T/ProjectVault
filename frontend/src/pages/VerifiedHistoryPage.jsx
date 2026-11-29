@@ -2,6 +2,11 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { supabase } from '../lib/supabase.js';
 import Modal from '../components/Modal.jsx';
+import PageBanner from '../components/PageBanner.jsx';
+import StatusBadge from '../components/StatusBadge.jsx';
+import ProjectCardSkeleton from '../components/ProjectCardSkeleton.jsx';
+import DeleteProjectModal, { PROJECTS_CHANGED_EVENT } from '../components/DeleteProjectModal.jsx';
+import { SearchIcon } from '../components/Icons.jsx';
 
 export default function VerifiedHistoryPage({ navigate }) {
   const { user } = useAuth();
@@ -10,6 +15,8 @@ export default function VerifiedHistoryPage({ navigate }) {
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [selectedProject, setSelectedProject] = useState(null);
+  const [projectToDelete, setProjectToDelete] = useState(null);
+  const [deleteNotice, setDeleteNotice] = useState('');
 
   const loadVerifiedProjects = useCallback(async () => {
     if (!user?.id || user.role !== 'faculty' || !supabase) {
@@ -22,7 +29,6 @@ export default function VerifiedHistoryPage({ navigate }) {
     setError('');
 
     try {
-      // Query projects verified by the currently logged-in faculty member
       const { data: projectData, error: projectError } = await supabase
         .from('projects')
         .select(
@@ -42,10 +48,7 @@ export default function VerifiedHistoryPage({ navigate }) {
         return;
       }
 
-      // Fetch student profiles for student names if student_ids exist
-      const studentIds = [
-        ...new Set(rawProjects.map((p) => p.student_id).filter(Boolean)),
-      ];
+      const studentIds = [...new Set(rawProjects.map((p) => p.student_id).filter(Boolean))];
       let profilesMap = {};
       if (studentIds.length > 0) {
         try {
@@ -64,7 +67,6 @@ export default function VerifiedHistoryPage({ navigate }) {
         }
       }
 
-      // Fetch team members if project_team_members table is present
       const projectIds = rawProjects.map((p) => p.id);
       let teamMap = {};
       try {
@@ -83,7 +85,6 @@ export default function VerifiedHistoryPage({ navigate }) {
         console.warn('Could not load team members:', teamErr);
       }
 
-      // Fetch final review records to retrieve specific verification date and feedback
       let reviewMap = {};
       try {
         const { data: reviewData } = await supabase
@@ -106,26 +107,19 @@ export default function VerifiedHistoryPage({ navigate }) {
         console.warn('Could not load project reviews:', revErr);
       }
 
-      // Combine and format the data
       const combined = rawProjects.map((project) => {
-        const studentProfile = project.student_id
-          ? profilesMap[project.student_id]
-          : null;
+        const studentProfile = project.student_id ? profilesMap[project.student_id] : null;
         const review = reviewMap[project.id];
         const team =
           teamMap[project.id] ||
           (Array.isArray(project.team_members) ? project.team_members : []);
 
-        const verificationDate =
-          review?.created_at || project.updated_at || project.created_at;
+        const verificationDate = review?.created_at || project.updated_at || project.created_at;
 
         let techList = [];
         if (Array.isArray(project.technologies)) {
           techList = project.technologies;
-        } else if (
-          typeof project.technologies === 'string' &&
-          project.technologies.trim()
-        ) {
+        } else if (typeof project.technologies === 'string' && project.technologies.trim()) {
           techList = project.technologies
             .split(',')
             .map((item) => item.trim())
@@ -139,8 +133,7 @@ export default function VerifiedHistoryPage({ navigate }) {
           team_members: team,
           technologies: techList,
           verification_date: verificationDate,
-          verification_comments:
-            review?.comments || project.faculty_feedback || null,
+          verification_comments: review?.comments || project.faculty_feedback || null,
         };
       });
 
@@ -156,6 +149,14 @@ export default function VerifiedHistoryPage({ navigate }) {
 
   useEffect(() => {
     void loadVerifiedProjects();
+  }, [loadVerifiedProjects]);
+
+  useEffect(() => {
+    const onProjectsChanged = () => {
+      void loadVerifiedProjects();
+    };
+    window.addEventListener(PROJECTS_CHANGED_EVENT, onProjectsChanged);
+    return () => window.removeEventListener(PROJECTS_CHANGED_EVENT, onProjectsChanged);
   }, [loadVerifiedProjects]);
 
   function formatVerificationDate(dateString) {
@@ -196,142 +197,149 @@ export default function VerifiedHistoryPage({ navigate }) {
 
   if (user?.role !== 'faculty') {
     return (
-      <section className="rounded-xl border bg-white p-6">
-        <h1 className="text-2xl font-bold">Verified Project History</h1>
-        <p className="mt-2 text-slate-600">
-          This page is available to faculty members only.
-        </p>
-        <button
-          onClick={() => navigate('dashboard')}
-          className="mt-4 rounded-lg border px-4 py-2"
-        >
-          Back to dashboard
-        </button>
-      </section>
+      <div className="mx-auto max-w-3xl space-y-6">
+        <PageBanner
+          eyebrow="Faculty Archive"
+          title="Verified Project History"
+          subtitle="Restricted to faculty guides."
+          image="/images/research-desk.jpg"
+          compact
+        />
+        <section className="pv-card p-6">
+          <p className="text-sm text-slate-600">This page is available to faculty members only.</p>
+          <button type="button" onClick={() => navigate('dashboard')} className="pv-btn-secondary mt-4">
+            Back to Dashboard
+          </button>
+        </section>
+      </div>
     );
   }
 
   return (
-    <section>
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold">Verified Project History</h1>
-          <p className="mt-2 text-slate-600">
-            Review completed projects that you have verified.
-          </p>
-        </div>
-
-        <button
-          onClick={loadVerifiedProjects}
-          disabled={loading}
-          className="rounded-lg border bg-white px-4 py-2 font-medium hover:bg-slate-50 disabled:opacity-60"
-        >
-          {loading ? 'Loading...' : 'Refresh'}
-        </button>
-      </div>
+    <div className="space-y-6">
+      <PageBanner
+        eyebrow="Faculty Archive"
+        title="Verified Project History"
+        subtitle="Browse the complete record of completed student projects you have officially evaluated and verified."
+        image="/images/research-desk.jpg"
+        actions={
+          <button
+            type="button"
+            onClick={loadVerifiedProjects}
+            disabled={loading}
+            className="rounded-xl border border-white/25 bg-white/15 px-4 py-2 text-sm font-semibold text-white backdrop-blur-sm hover:bg-white/25"
+          >
+            {loading ? 'Refreshing…' : 'Refresh Archive'}
+          </button>
+        }
+      />
 
       {error && (
-        <p
-          role="alert"
-          className="mt-5 rounded-lg bg-red-50 p-4 text-sm text-red-700"
-        >
+        <p role="alert" className="pv-alert-error">
           {error}
         </p>
       )}
 
+      {deleteNotice && (
+        <p role="status" className="pv-alert-success">
+          {deleteNotice}
+        </p>
+      )}
+
       {!loading && !error && projects.length > 0 && (
-        <div className="mt-6">
-          <input
-            type="search"
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search by title, student, description, or technology..."
-            aria-label="Search verified projects"
-            className="w-full max-w-xl rounded-lg border border-slate-300 bg-white px-4 py-2.5 text-sm shadow-sm outline-none focus:border-violet-600 focus:ring-1 focus:ring-violet-600"
-          />
+        <div className="pv-card flex flex-wrap items-center justify-between gap-4 p-4">
+          <p className="text-xs font-bold text-slate-600">
+            {filteredProjects.length} verified project{filteredProjects.length === 1 ? '' : 's'}
+          </p>
+          <label className="relative w-full max-w-md">
+            <span className="sr-only">Search verified projects</span>
+            <SearchIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search by title, student, description, or technology..."
+              className="pv-input pl-10"
+            />
+          </label>
         </div>
       )}
 
       {loading ? (
-        <p className="mt-6 text-slate-600">Loading verified project history...</p>
+        <ProjectCardSkeleton count={3} layout="list" />
       ) : projects.length === 0 ? (
-        <div className="mt-6 rounded-xl border bg-white p-8 text-center">
-          <h2 className="text-xl font-semibold">No verified projects yet</h2>
-          <p className="mt-2 text-slate-600">
-            Completed projects that you evaluate and verify will appear here in your
-            verification history.
+        <div className="pv-card p-10 text-center">
+          <h2 className="text-xl font-extrabold text-slate-900">No verified projects yet</h2>
+          <p className="mt-2 text-sm text-slate-600">
+            Completed projects that you evaluate and verify will appear here in your verification archive.
           </p>
           <button
+            type="button"
             onClick={() => navigate('final-verification')}
-            className="mt-5 rounded-lg bg-violet-700 px-5 py-2.5 font-semibold text-white hover:bg-violet-800"
+            className="pv-btn-primary mt-5"
           >
             Go to Final Verification
           </button>
         </div>
       ) : filteredProjects.length === 0 ? (
-        <div className="mt-6 rounded-xl border bg-white p-6 text-center text-slate-600">
+        <div className="pv-card p-8 text-center text-sm text-slate-600">
           No verified projects matched &quot;{search}&quot;.
         </div>
       ) : (
-        <div className="mt-6 space-y-5">
-          <p className="text-sm text-slate-600">
-            {filteredProjects.length} verified project
-            {filteredProjects.length === 1 ? '' : 's'} found
-          </p>
-
-          {filteredProjects.map((project) => (
+        <div className="space-y-5">
+          {filteredProjects.map((project, index) => (
             <article
               key={project.id}
-              className="rounded-xl border bg-white p-6 shadow-sm"
+              className="pv-card animate-fade-up space-y-4 p-6"
+              style={{ animationDelay: `${Math.min(index, 6) * 55}ms` }}
             >
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div>
-                  <h2 className="text-xl font-bold text-slate-900">
-                    {project.title}
-                  </h2>
+                  <h2 className="text-xl font-extrabold text-slate-900">{project.title}</h2>
                   <p className="mt-1 text-xs text-slate-500">
                     Verified on {formatVerificationDate(project.verification_date)}
                   </p>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <span className="rounded-full bg-green-100 px-3 py-1 text-sm font-semibold text-green-800">
-                    ✓ Verified
-                  </span>
+                <div className="flex flex-wrap items-center gap-2">
+                  <StatusBadge status="verified" />
                   <button
+                    type="button"
                     onClick={() => setSelectedProject(project)}
-                    className="rounded-lg border border-slate-300 bg-white px-3 py-1 text-xs font-semibold text-slate-700 hover:bg-slate-100"
+                    className="pv-btn-secondary px-3 py-1.5 text-xs"
                   >
                     View Details
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setProjectToDelete(project)}
+                    className="pv-btn-muted-rose px-3 py-1.5 text-xs"
+                  >
+                    Delete
                   </button>
                 </div>
               </div>
 
-              {/* Student or team information */}
-              {(project.student_name ||
-                project.team_members?.length > 0 ||
-                project.student_id) && (
-                <div className="mt-3 text-sm text-slate-600">
+              {(project.student_name || project.team_members?.length > 0 || project.student_id) && (
+                <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 text-xs text-slate-600">
                   {project.student_name && (
                     <p>
-                      <span className="font-semibold text-slate-700">Student: </span>
+                      <span className="font-bold text-slate-800">Student: </span>
                       {project.student_name}
                       {project.student_email && (
-                        <span className="ml-1 text-xs text-slate-500">
-                          ({project.student_email})
-                        </span>
+                        <span className="ml-1 text-slate-500">({project.student_email})</span>
                       )}
                     </p>
                   )}
                   {!project.student_name && project.student_id && (
-                    <p className="text-xs text-slate-500">
-                      <span className="font-semibold text-slate-700">Student ID: </span>
+                    <p>
+                      <span className="font-bold text-slate-800">Student ID: </span>
                       {project.student_id}
                     </p>
                   )}
                   {project.team_members?.length > 0 && (
                     <p className="mt-1">
-                      <span className="font-semibold text-slate-700">Team: </span>
+                      <span className="font-bold text-slate-800">Team: </span>
                       {project.team_members.join(', ')}
                     </p>
                   )}
@@ -339,37 +347,34 @@ export default function VerifiedHistoryPage({ navigate }) {
               )}
 
               {project.description && (
-                <p className="mt-3 whitespace-pre-wrap text-slate-700">
+                <p className="whitespace-pre-wrap text-sm leading-6 text-slate-600">
                   {project.description}
                 </p>
               )}
 
               {project.technologies?.length > 0 && (
-                <div className="mt-4">
-                  <p className="text-sm font-semibold text-slate-700">Technologies</p>
-                  <div className="mt-2 flex flex-wrap gap-2">
-                    {project.technologies.map((tech, index) => (
-                      <span
-                        key={`${tech}-${index}`}
-                        className="rounded-full bg-violet-50 px-3 py-1 text-sm text-violet-800"
-                      >
-                        {tech}
-                      </span>
-                    ))}
-                  </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {project.technologies.map((tech, idx) => (
+                    <span
+                      key={`${tech}-${idx}`}
+                      className="rounded-full border border-sage-200 bg-sage-50 px-3 py-0.5 text-xs font-semibold text-sage-800"
+                    >
+                      {tech}
+                    </span>
+                  ))}
                 </div>
               )}
 
               {project.github_url && (
-                <p className="mt-4 break-all text-sm">
+                <p className="break-all text-sm">
                   <span className="font-semibold text-slate-700">GitHub Repository: </span>
                   <a
                     href={project.github_url}
                     target="_blank"
                     rel="noreferrer"
-                    className="text-violet-700 underline hover:text-violet-900"
+                    className="font-semibold text-brand-700 hover:underline"
                   >
-                    {project.github_url}
+                    {project.github_url} ↗
                   </a>
                 </p>
               )}
@@ -378,7 +383,6 @@ export default function VerifiedHistoryPage({ navigate }) {
         </div>
       )}
 
-      {/* Details Modal */}
       <Modal
         open={Boolean(selectedProject)}
         title="Verified Project Details"
@@ -387,32 +391,25 @@ export default function VerifiedHistoryPage({ navigate }) {
         {selectedProject && (
           <div className="space-y-4">
             <div>
-              <span className="inline-block rounded-full bg-green-100 px-3 py-1 text-xs font-bold text-green-800">
-                ✓ Verified
-              </span>
-              <h3 className="mt-2 text-xl font-bold text-slate-900">
+              <StatusBadge status="verified" />
+              <h3 className="mt-2.5 text-xl font-extrabold text-slate-900">
                 {selectedProject.title}
               </h3>
               <p className="mt-1 text-xs text-slate-500">
-                Verified on{' '}
-                {formatVerificationDate(selectedProject.verification_date)}
+                Verified on {formatVerificationDate(selectedProject.verification_date)}
               </p>
             </div>
 
-            <div>
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Student & Team
-              </h4>
-              <p className="mt-1 text-sm font-medium text-slate-800">
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/60 p-3.5">
+              <h4 className="pv-label">Student & Team</h4>
+              <p className="text-sm font-semibold text-slate-800">
                 {selectedProject.student_name ||
                   (selectedProject.student_id
                     ? `Student ID: ${selectedProject.student_id}`
                     : 'Student not specified')}
               </p>
               {selectedProject.student_email && (
-                <p className="text-xs text-slate-500">
-                  {selectedProject.student_email}
-                </p>
+                <p className="text-xs text-slate-500">{selectedProject.student_email}</p>
               )}
               {selectedProject.team_members?.length > 0 && (
                 <p className="mt-1 text-xs text-slate-600">
@@ -423,24 +420,20 @@ export default function VerifiedHistoryPage({ navigate }) {
             </div>
 
             <div>
-              <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                Description
-              </h4>
-              <p className="mt-1 whitespace-pre-wrap text-sm text-slate-700">
+              <h4 className="pv-label">Description</h4>
+              <p className="whitespace-pre-wrap text-sm leading-6 text-slate-700">
                 {selectedProject.description || 'No description provided.'}
               </p>
             </div>
 
             {selectedProject.technologies?.length > 0 && (
               <div>
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Technologies
-                </h4>
-                <div className="mt-1 flex flex-wrap gap-1.5">
+                <h4 className="pv-label">Technologies</h4>
+                <div className="flex flex-wrap gap-1.5">
                   {selectedProject.technologies.map((tech, idx) => (
                     <span
                       key={`${tech}-${idx}`}
-                      className="rounded-full bg-violet-50 px-2.5 py-0.5 text-xs font-medium text-violet-800"
+                      className="rounded-full border border-sage-200 bg-sage-50 px-2.5 py-0.5 text-xs font-semibold text-sage-800"
                     >
                       {tech}
                     </span>
@@ -451,35 +444,43 @@ export default function VerifiedHistoryPage({ navigate }) {
 
             {selectedProject.github_url && (
               <div>
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  GitHub Repository
-                </h4>
+                <h4 className="pv-label">GitHub Repository</h4>
                 <a
                   href={selectedProject.github_url}
                   target="_blank"
                   rel="noreferrer"
-                  className="mt-1 inline-block break-all text-sm font-medium text-violet-700 underline hover:text-violet-900"
+                  className="inline-block break-all text-sm font-semibold text-brand-700 hover:underline"
                 >
-                  {selectedProject.github_url}
+                  {selectedProject.github_url} ↗
                 </a>
               </div>
             )}
 
             {selectedProject.verification_comments && (
-              <div className="rounded-lg bg-slate-50 p-3">
-                <h4 className="text-xs font-bold uppercase tracking-wider text-slate-500">
-                  Verification Feedback / Notes
-                </h4>
-                <p className="mt-1 whitespace-pre-wrap text-sm text-slate-700">
+              <div className="rounded-xl border border-brand-200/70 bg-brand-50/50 p-3.5">
+                <h4 className="pv-label">Verification Feedback / Notes</h4>
+                <p className="whitespace-pre-wrap text-sm text-slate-700">
                   {selectedProject.verification_comments}
                 </p>
               </div>
             )}
 
-            <div className="pt-2 text-right">
+            <div className="flex justify-end gap-2 pt-2">
               <button
+                type="button"
+                onClick={() => {
+                  const target = selectedProject;
+                  setSelectedProject(null);
+                  setProjectToDelete(target);
+                }}
+                className="pv-btn-muted-rose"
+              >
+                Delete Project
+              </button>
+              <button
+                type="button"
                 onClick={() => setSelectedProject(null)}
-                className="rounded-lg bg-slate-100 px-4 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-200"
+                className="pv-btn-secondary"
               >
                 Close
               </button>
@@ -488,12 +489,18 @@ export default function VerifiedHistoryPage({ navigate }) {
         )}
       </Modal>
 
-      <button
-        onClick={() => navigate('dashboard')}
-        className="mt-6 rounded-lg border bg-white px-4 py-2 hover:bg-slate-50"
-      >
-        Back to dashboard
+      <DeleteProjectModal
+        project={projectToDelete}
+        onClose={() => setProjectToDelete(null)}
+        onDeleted={(deleted) => {
+          setProjects((current) => current.filter((item) => item.id !== deleted.id));
+          setDeleteNotice(`Project "${deleted.title}" was deleted across all dashboards.`);
+        }}
+      />
+
+      <button type="button" onClick={() => navigate('dashboard')} className="pv-btn-secondary">
+        ← Back to Dashboard
       </button>
-    </section>
+    </div>
   );
 }

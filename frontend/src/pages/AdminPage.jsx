@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { supabase, isApiConfigured } from '../lib/supabase.js';
+import PageBanner from '../components/PageBanner.jsx';
+import StatusBadge from '../components/StatusBadge.jsx';
+import Modal from '../components/Modal.jsx';
+import DeleteProjectModal, { PROJECTS_CHANGED_EVENT } from '../components/DeleteProjectModal.jsx';
+import { SearchIcon } from '../components/Icons.jsx';
 
 const emptyStats = {
   colleges: null,
@@ -11,12 +16,12 @@ const emptyStats = {
   faq: null,
 };
 
-function StatCard({ label, value, detail, color }) {
+function StatCard({ label, value, detail, barClass }) {
   return (
-    <article className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-      <div className={`mb-4 h-1.5 w-12 rounded-full ${color}`} />
-      <p className="text-sm font-semibold text-slate-500">{label}</p>
-      <p className="mt-1 text-3xl font-black tracking-tight text-slate-950">
+    <article className="pv-card pv-card-interactive p-5">
+      <div className={`mb-3.5 h-1.5 w-10 rounded-full ${barClass}`} />
+      <p className="text-xs font-bold uppercase tracking-wider text-slate-500">{label}</p>
+      <p className="mt-1 text-3xl font-extrabold tracking-tight text-slate-900">
         {value ?? '—'}
       </p>
       <p className="mt-1 text-xs text-slate-500">{detail}</p>
@@ -42,11 +47,25 @@ export default function AdminPage({ navigate }) {
   const [facultyEmail, setFacultyEmail] = useState('');
   const [facultyCollegeId, setFacultyCollegeId] = useState('');
   const [savingFaculty, setSavingFaculty] = useState(false);
+  const [mailStatus, setMailStatus] = useState({ smtpConfigured: false, inAppInboxEnabled: true });
+  const [inviteResult, setInviteResult] = useState(null);
+  const [copiedInvite, setCopiedInvite] = useState(false);
+  const [mailRecipient, setMailRecipient] = useState(null);
+  const [mailSubject, setMailSubject] = useState('');
+  const [mailBody, setMailBody] = useState('');
+  const [sendingMail, setSendingMail] = useState(false);
+  const [mailDeliveryResult, setMailDeliveryResult] = useState(null);
+  const [mailModalError, setMailModalError] = useState('');
   const [faqAnswers, setFaqAnswers] = useState({});
   const [faqActionId, setFaqActionId] = useState(null);
   const [profileActionId, setProfileActionId] = useState(null);
   const [projectActionId, setProjectActionId] = useState(null);
+  const [projectToDelete, setProjectToDelete] = useState(null);
   const [search, setSearch] = useState('');
+  const [selectedCollegeId, setSelectedCollegeId] = useState('all');
+  const [directoryRole, setDirectoryRole] = useState('student');
+  const [directoryStatusFilter, setDirectoryStatusFilter] = useState('all');
+  const [activeTab, setActiveTab] = useState('all');
 
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -70,15 +89,15 @@ export default function AdminPage({ navigate }) {
 
     try {
       const [
-      collegesResult,
-      usersCountResult,
-      profilesResult,
-      projectsCountResult,
-      pendingCountResult,
-      verifiedCountResult,
-      projectsResult,
-      pendingFaqCountResult,
-      pendingFaqsResult,
+        collegesResult,
+        usersCountResult,
+        profilesResult,
+        projectsCountResult,
+        pendingCountResult,
+        verifiedCountResult,
+        projectsResult,
+        pendingFaqCountResult,
+        pendingFaqsResult,
       ] = await Promise.all([
         supabase.from('colleges').select('id, college_name, created_at').order('college_name'),
         supabase.from('profiles').select('id', { count: 'exact', head: true }),
@@ -86,15 +105,15 @@ export default function AdminPage({ navigate }) {
           .from('profiles')
           .select('id, full_name, email, role, college_id, status, email_verified_at, created_at')
           .order('created_at', { ascending: false })
-          .limit(100),
+          .limit(500),
         supabase.from('projects').select('id', { count: 'exact', head: true }),
         supabase.from('projects').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
         supabase.from('projects').select('id', { count: 'exact', head: true }).eq('status', 'verified'),
         supabase
           .from('projects')
-          .select('id, title, status, created_at')
+          .select('id, title, status, team_name, created_at')
           .order('created_at', { ascending: false })
-          .limit(6),
+          .limit(50),
         supabase.from('faq_questions').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
         supabase
           .from('faq_questions')
@@ -136,6 +155,11 @@ export default function AdminPage({ navigate }) {
             .join(' • ')
         );
       }
+
+      const mailStatusRes = await supabase.admin.getMailStatus();
+      if (mailStatusRes?.data) {
+        setMailStatus(mailStatusRes.data);
+      }
     } catch (loadError) {
       setConnectionError(`Database request failed: ${loadError.message || 'Check the PostgreSQL API, network, and account permissions.'}`);
     } finally {
@@ -147,16 +171,55 @@ export default function AdminPage({ navigate }) {
     void loadDashboard();
   }, [loadDashboard]);
 
-  const filteredProfiles = useMemo(() => {
-    const term = search.trim().toLowerCase();
-    if (!term) return profiles;
+  useEffect(() => {
+    const onProjectsChanged = () => {
+      void loadDashboard();
+    };
+    window.addEventListener(PROJECTS_CHANGED_EVENT, onProjectsChanged);
+    return () => window.removeEventListener(PROJECTS_CHANGED_EVENT, onProjectsChanged);
+  }, [loadDashboard]);
 
-    return profiles.filter((profile) =>
-      [profile.full_name, profile.email, profile.role]
+  const collegeNameById = useMemo(
+    () => Object.fromEntries(colleges.map((c) => [String(c.id), c.college_name])),
+    [colleges],
+  );
+
+  const collegeAndSearchFiltered = useMemo(() => {
+    const term = search.trim().toLowerCase();
+    return profiles.filter((profile) => {
+      if (selectedCollegeId !== 'all' && String(profile.college_id) !== String(selectedCollegeId)) {
+        return false;
+      }
+      if (!term) return true;
+      const collegeNameValue = collegeNameById[String(profile.college_id)] || '';
+      return [profile.full_name, profile.email, collegeNameValue]
         .filter(Boolean)
-        .some((value) => value.toLowerCase().includes(term))
+        .some((value) => value.toLowerCase().includes(term));
+    });
+  }, [profiles, selectedCollegeId, search, collegeNameById]);
+
+  const studentProfiles = useMemo(
+    () => collegeAndSearchFiltered.filter((profile) => profile.role === 'student'),
+    [collegeAndSearchFiltered],
+  );
+
+  const facultyProfiles = useMemo(
+    () => collegeAndSearchFiltered.filter((profile) => profile.role === 'faculty'),
+    [collegeAndSearchFiltered],
+  );
+
+  const activeDirectoryProfiles = useMemo(() => {
+    const baseList = directoryRole === 'faculty' ? facultyProfiles : studentProfiles;
+    if (directoryStatusFilter === 'all') return baseList;
+    return baseList.filter(
+      (profile) => String(profile.status || '').toLowerCase() === directoryStatusFilter.toLowerCase(),
     );
-  }, [profiles, search]);
+  }, [directoryRole, studentProfiles, facultyProfiles, directoryStatusFilter]);
+
+  const pendingFacultyCount = useMemo(
+    () => facultyProfiles.filter((profile) => profile.status === 'Pending').length,
+    [facultyProfiles],
+  );
 
   async function handleCreateCollege(event) {
     event.preventDefault();
@@ -360,6 +423,8 @@ export default function AdminPage({ navigate }) {
     event.preventDefault();
     setError('');
     setMessage('');
+    setInviteResult(null);
+    setCopiedInvite(false);
 
     if (!supabase || !isApiConfigured) {
       setError('The ProjectVault API is not configured.');
@@ -397,7 +462,8 @@ export default function AdminPage({ navigate }) {
       }
       if (data?.error) throw new Error(data.error);
 
-      setMessage('Invitation sent successfully. The faculty member can follow the email instructions to set up their account.');
+      setInviteResult(data);
+      setMessage(data?.message || 'Faculty invitation created.');
       setFacultyName('');
       setFacultyEmail('');
       setFacultyCollegeId('');
@@ -409,41 +475,133 @@ export default function AdminPage({ navigate }) {
     }
   }
 
+  async function handleResendFacultyInvite(profile) {
+    if (!supabase || profileActionId) return;
+    setError('');
+    setMessage('');
+    setInviteResult(null);
+    setCopiedInvite(false);
+    setProfileActionId(profile.id);
+    try {
+      const { data, error: resendError } = await supabase.admin.resendFacultyInvite(profile.id);
+      if (resendError) throw resendError;
+      setInviteResult(data);
+      setMessage(data?.message || `Invitation link updated for ${profile.email}.`);
+      document.getElementById('invite-faculty')?.scrollIntoView({ behavior: 'smooth' });
+    } catch (resendErr) {
+      setError(resendErr.message || 'Could not resend faculty invitation.');
+    } finally {
+      setProfileActionId(null);
+    }
+  }
+
+  function openMailModal(profile) {
+    setMailRecipient(profile);
+    setMailSubject('');
+    setMailBody('');
+    setMailDeliveryResult(null);
+    setMailModalError('');
+  }
+
+  async function handleSendMail(event) {
+    event.preventDefault();
+    if (!mailRecipient || sendingMail) return;
+    setMailModalError('');
+    setMailDeliveryResult(null);
+
+    if (mailSubject.trim().length < 2 || mailBody.trim().length < 2) {
+      setMailModalError('Please enter both a subject and message.');
+      return;
+    }
+
+    setSendingMail(true);
+    try {
+      const { data, error: mailErr } = await supabase.admin.sendMail({
+        recipientId: mailRecipient.id,
+        subject: mailSubject.trim(),
+        message: mailBody.trim(),
+      });
+      if (mailErr) throw mailErr;
+      setMailDeliveryResult(data);
+      setMessage(data?.message || `Mail delivered to ${mailRecipient.email}.`);
+    } catch (err) {
+      setMailModalError(err.message || 'Could not send mail.');
+    } finally {
+      setSendingMail(false);
+    }
+  }
+
+  async function copyInviteUrl(url) {
+    try {
+      await navigator.clipboard.writeText(url);
+      setCopiedInvite(true);
+      window.setTimeout(() => setCopiedInvite(false), 2000);
+    } catch {
+      setCopiedInvite(false);
+    }
+  }
+
   if (user?.role !== 'admin') {
     return (
-      <section className="rounded-xl border bg-white p-6">
-        <h1 className="text-2xl font-bold">Access restricted</h1>
-        <p className="mt-2 text-slate-600">Only an administrator can access this page.</p>
-      </section>
+      <div className="mx-auto max-w-3xl space-y-6">
+        <PageBanner
+          eyebrow="Restricted Access"
+          title="Administration Console"
+          subtitle="Available exclusively to ProjectVault administrators."
+          image="/images/study-lounge.jpg"
+          compact
+        />
+        <section className="pv-card p-6">
+          <p className="text-sm text-slate-600">Only an administrator can access this page.</p>
+        </section>
+      </div>
     );
   }
 
+  const showSection = (name) => activeTab === 'all' || activeTab === name;
+
   return (
-    <div className="mx-auto max-w-7xl space-y-8">
-      <section className="overflow-hidden rounded-3xl bg-gradient-to-br from-[#291927] via-[#4b2e43] to-[#a83e31] px-6 py-8 text-white shadow-xl shadow-[#352033]/10 sm:px-9">
-        <div className="flex flex-wrap items-end justify-between gap-5">
-          <div>
-            <p className="text-sm font-bold uppercase tracking-[.16em] text-amber-300">ProjectVault · Control center</p>
-            <h1 className="mt-2 text-3xl font-black tracking-tight sm:text-4xl">Admin dashboard</h1>
-            <p className="mt-2 text-rose-100">Welcome, {user.full_name || user.name || 'Administrator'}. Manage your community and keep an eye on project activity.</p>
-          </div>
+    <div className="space-y-6">
+      <PageBanner
+        eyebrow="ProjectVault · Control Center"
+        title="Admin Dashboard"
+        subtitle={`Welcome, ${user.full_name || user.name || 'Administrator'}. Manage institutions, accounts, project moderation, and community guidance.`}
+        image="/images/study-lounge.jpg"
+        actions={
           <button
             type="button"
             onClick={loadDashboard}
             disabled={loading}
-            className="rounded-xl border border-white/25 bg-white/10 px-4 py-2.5 text-sm font-bold hover:bg-white/20 disabled:opacity-60"
+            className="rounded-xl border border-white/25 bg-white/15 px-4 py-2 text-sm font-semibold text-white backdrop-blur-sm hover:bg-white/25 disabled:opacity-60"
           >
-            {loading ? 'Refreshing…' : 'Refresh dashboard'}
+            {loading ? 'Refreshing…' : 'Refresh Dashboard'}
           </button>
+        }
+      >
+        <div className="inline-flex items-center gap-2 rounded-full border border-white/20 bg-white/10 px-3.5 py-1.5 text-xs font-semibold text-white backdrop-blur-sm">
+          <span
+            className={`h-2 w-2 rounded-full ${
+              connectionError
+                ? 'bg-sand-200'
+                : loading
+                  ? 'animate-pulse bg-brand-200'
+                  : 'bg-sage-200'
+            }`}
+          />
+          <span>
+            {!isApiConfigured
+              ? 'API setup required'
+              : connectionError
+                ? 'Database needs attention'
+                : loading
+                  ? 'Checking database…'
+                  : 'Database connected'}
+          </span>
         </div>
-        <div className="mt-6 flex flex-wrap items-center gap-2 text-sm">
-          <span className={`h-2.5 w-2.5 rounded-full ${connectionError ? 'bg-[#ffad94]' : loading ? 'animate-pulse bg-[#bd8eae]' : 'bg-emerald-300'}`} />
-          <span>{!isApiConfigured ? 'API setup required' : connectionError ? 'Database needs attention' : loading ? 'Checking database…' : 'Database connected'}</span>
-        </div>
-      </section>
+      </PageBanner>
 
       {connectionError && (
-        <section role="alert" className="rounded-2xl border border-amber-200 bg-amber-50 p-5 text-amber-950">
+        <section role="alert" className="pv-alert-warn p-5">
           <h2 className="font-bold">Database connection / access issue</h2>
           <p className="mt-1 text-sm leading-6">{connectionError}</p>
           {!isApiConfigured && (
@@ -459,305 +617,896 @@ export default function AdminPage({ navigate }) {
         </section>
       )}
 
-      {error && <p role="alert" className="rounded-xl bg-red-50 p-4 text-sm text-red-700">{error}</p>}
-      {message && <p role="status" className="rounded-xl bg-emerald-50 p-4 text-sm text-emerald-800">{message}</p>}
+      {error && <p role="alert" className="pv-alert-error">{error}</p>}
+      {message && <p role="status" className="pv-alert-success">{message}</p>}
 
-      <section>
-        <div className="mb-4 flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h2 className="text-xl font-black text-slate-950">Workspace overview</h2>
-            <p className="mt-1 text-sm text-slate-600">Live totals from the PostgreSQL-backed API.</p>
+      {/* Filter Tabs */}
+      <div className="pv-card flex flex-wrap items-center justify-between gap-3 p-3.5">
+        <div className="flex flex-wrap gap-1.5">
+          {[
+            ['all', 'All Sections'],
+            ['overview', 'Overview & Projects'],
+            ['accounts', 'Accounts'],
+            ['faq', 'FAQ Moderation'],
+            ['institutions', 'Colleges & Faculty'],
+          ].map(([key, label]) => (
+            <button
+              key={key}
+              type="button"
+              onClick={() => setActiveTab(key)}
+              className={`rounded-xl px-3.5 py-2 text-xs font-bold transition-all ${
+                activeTab === key
+                  ? 'bg-brand-600 text-white shadow-sm'
+                  : 'bg-slate-50 text-slate-600 hover:bg-brand-50 hover:text-brand-800'
+              }`}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+        <button
+          type="button"
+          onClick={() => navigate('search-projects')}
+          className="text-xs font-bold text-brand-700 hover:underline"
+        >
+          Browse Catalogue →
+        </button>
+      </div>
+
+      {/* Metrics */}
+      {showSection('overview') && (
+        <section>
+          <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
+            <StatCard label="Colleges" value={stats.colleges} detail="Registered institutions" barClass="bg-sand-500" />
+            <StatCard label="Accounts" value={stats.users} detail="Student and faculty profiles" barClass="bg-brand-500" />
+            <StatCard label="Projects" value={stats.projects} detail="All project records" barClass="bg-brand-600" />
+            <StatCard label="Needs Review" value={stats.pending} detail="Awaiting faculty review" barClass="bg-sand-600" />
+            <StatCard label="Verified" value={stats.verified} detail="Completed and verified" barClass="bg-sage-600" />
+            <StatCard label="FAQ Review" value={stats.faq} detail="Questions awaiting answers" barClass="bg-rose-500" />
           </div>
-          <button onClick={() => navigate('search-projects')} className="text-sm font-bold text-blue-700 hover:text-blue-900">
-            Browse project catalogue →
-          </button>
-        </div>
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3 2xl:grid-cols-6">
-          <StatCard label="Colleges" value={stats.colleges} detail="Registered institutions" color="bg-amber-400" />
-          <StatCard label="Accounts" value={stats.users} detail="Student and faculty profiles" color="bg-blue-500" />
-          <StatCard label="Projects" value={stats.projects} detail="All project records" color="bg-indigo-500" />
-          <StatCard label="Needs review" value={stats.pending} detail="Awaiting faculty review" color="bg-orange-400" />
-          <StatCard label="Verified" value={stats.verified} detail="Completed and verified" color="bg-emerald-500" />
-          <StatCard label="FAQ review" value={stats.faq} detail="Questions awaiting answers" color="bg-rose-500" />
-        </div>
-      </section>
+        </section>
+      )}
 
-      <section className="grid gap-6 xl:grid-cols-[1.25fr_.75fr]">
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-          <div className="flex flex-wrap items-center justify-between gap-3">
-            <div>
-              <h2 className="text-xl font-bold text-slate-950">Recent projects</h2>
-              <p className="mt-1 text-sm text-slate-500">Latest activity across the project catalogue.</p>
+      {showSection('overview') && (
+        <section className="grid gap-6 xl:grid-cols-[1.25fr_.75fr]">
+          <div className="pv-card p-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-extrabold text-slate-900">Recent Projects</h2>
+                <p className="mt-0.5 text-xs text-slate-500">Latest submissions and moderation actions.</p>
+              </div>
+              <button type="button" onClick={() => navigate('search-projects')} className="pv-btn-secondary px-3 py-1.5 text-xs">
+                Open Catalogue
+              </button>
             </div>
-            <button onClick={() => navigate('search-projects')} className="rounded-lg border border-slate-200 px-3 py-2 text-sm font-semibold text-slate-700 hover:bg-slate-50">
-              Open catalogue
+            {loading ? (
+              <p className="mt-5 text-sm text-slate-500">Loading projects…</p>
+            ) : recentProjects.length === 0 ? (
+              <p className="mt-5 rounded-xl bg-slate-50 p-4 text-sm text-slate-600">No recent projects to show.</p>
+            ) : (
+              <div className="mt-4 max-h-[30rem] divide-y divide-slate-100 overflow-y-auto pr-1">
+                {recentProjects.map((project) => (
+                  <div key={project.id} className="py-3.5">
+                    <div className="flex flex-wrap items-center justify-between gap-3">
+                      <button
+                        type="button"
+                        onClick={() => navigate('project-detail', { id: project.id })}
+                        className="min-w-0 flex-1 rounded-lg p-1 text-left hover:bg-slate-50"
+                      >
+                        <span className="block truncate text-sm font-bold text-slate-900">{project.title}</span>
+                        <span className="mt-0.5 block text-xs text-slate-500">
+                          {project.created_at ? new Date(project.created_at).toLocaleDateString() : 'Date unavailable'}
+                        </span>
+                      </button>
+                      <div className="flex items-center gap-2">
+                        <StatusBadge status={project.status || 'unknown'} />
+                        <button
+                          type="button"
+                          onClick={() => setProjectToDelete(project)}
+                          className="pv-btn-muted-rose px-2.5 py-1 text-xs"
+                        >
+                          Delete
+                        </button>
+                      </div>
+                    </div>
+                    {project.status === 'pending' && (
+                      <div className="mt-2.5 flex gap-2">
+                        <button
+                          type="button"
+                          disabled={projectActionId === project.id}
+                          onClick={() => handleProjectModeration(project, 'approved')}
+                          className="pv-btn-sage px-3 py-1.5 text-xs"
+                        >
+                          Approve
+                        </button>
+                        <button
+                          type="button"
+                          disabled={projectActionId === project.id}
+                          onClick={() => handleProjectModeration(project, 'rejected')}
+                          className="pv-btn-secondary px-3 py-1.5 text-xs"
+                        >
+                          Reject
+                        </button>
+                      </div>
+                    )}
+                    {project.status === 'submitted' && (
+                      <div className="mt-2.5 flex gap-2">
+                        <button
+                          type="button"
+                          disabled={projectActionId === project.id}
+                          onClick={() => handleProjectModeration(project, 'verified')}
+                          className="pv-btn-sage px-3 py-1.5 text-xs"
+                        >
+                          Verify
+                        </button>
+                        <button
+                          type="button"
+                          disabled={projectActionId === project.id}
+                          onClick={() => handleProjectModeration(project, 'changes_requested')}
+                          className="pv-btn-secondary px-3 py-1.5 text-xs"
+                        >
+                          Request Changes
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="pv-card p-6">
+            <h2 className="text-lg font-extrabold text-slate-900">Quick Actions</h2>
+            <p className="mt-0.5 text-xs text-slate-500">Jump to common administrative tools.</p>
+            <div className="mt-4 grid gap-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('all');
+                  setTimeout(() => document.getElementById('create-college')?.scrollIntoView({ behavior: 'smooth' }), 50);
+                }}
+                className="flex items-center justify-between rounded-xl border border-sand-200 bg-sand-50 p-4 text-left font-bold text-sand-900 hover:bg-sand-100"
+              >
+                <span>
+                  <span className="block text-sm">Add a College</span>
+                  <span className="mt-0.5 block text-xs font-medium text-sand-700">Register a participating institution</span>
+                </span>
+                <span aria-hidden="true">＋</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setActiveTab('all');
+                  setTimeout(() => document.getElementById('invite-faculty')?.scrollIntoView({ behavior: 'smooth' }), 50);
+                }}
+                className="flex items-center justify-between rounded-xl border border-brand-200 bg-brand-50 p-4 text-left font-bold text-brand-900 hover:bg-brand-100"
+              >
+                <span>
+                  <span className="block text-sm">Invite Faculty</span>
+                  <span className="mt-0.5 block text-xs font-medium text-brand-700">Send an official invitation</span>
+                </span>
+                <span aria-hidden="true">＋</span>
+              </button>
+            </div>
+            <div className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50/70 p-4">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-500">Registered Colleges</p>
+              <p className="mt-1 text-2xl font-extrabold text-slate-900">{stats.colleges ?? '—'}</p>
+              <p className="text-xs text-slate-500">Available for student & faculty registration</p>
+            </div>
+          </div>
+        </section>
+      )}
+
+      {showSection('accounts') && (
+        <section className="pv-card space-y-5 p-6">
+          <div className="flex flex-wrap items-end justify-between gap-4 border-b border-slate-100 pb-4">
+            <div>
+              <h2 className="text-lg font-extrabold text-slate-900">Accounts Directory</h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Select a college and switch between Student and Faculty directories to inspect emails, verification tags, and suspend/reactivate accounts.
+              </p>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setDirectoryRole('student');
+                  if (directoryStatusFilter === 'Pending') setDirectoryStatusFilter('all');
+                }}
+                className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-xs font-bold transition-all ${
+                  directoryRole === 'student'
+                    ? 'border-brand-500 bg-brand-600 text-white shadow-sm'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-brand-50 hover:text-brand-800'
+                }`}
+              >
+                <span>Students</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
+                    directoryRole === 'student' ? 'bg-white/20 text-white' : 'bg-white text-slate-700'
+                  }`}
+                >
+                  {studentProfiles.length}
+                </span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setDirectoryRole('faculty')}
+                className={`inline-flex items-center gap-2 rounded-xl border px-4 py-2 text-xs font-bold transition-all ${
+                  directoryRole === 'faculty'
+                    ? 'border-brand-500 bg-brand-600 text-white shadow-sm'
+                    : 'border-slate-200 bg-slate-50 text-slate-700 hover:bg-brand-50 hover:text-brand-800'
+                }`}
+              >
+                <span>Faculty</span>
+                <span
+                  className={`rounded-full px-2 py-0.5 text-[11px] font-extrabold ${
+                    directoryRole === 'faculty' ? 'bg-white/20 text-white' : 'bg-white text-slate-700'
+                  }`}
+                >
+                  {facultyProfiles.length}
+                </span>
+                {pendingFacultyCount > 0 && (
+                  <span className="rounded-full bg-sand-100 px-2 py-0.5 text-[10px] font-extrabold text-sand-900">
+                    {pendingFacultyCount} pending
+                  </span>
+                )}
+              </button>
+            </div>
+          </div>
+
+          {/* College selector, search, and status tags */}
+          <div className="grid gap-3 md:grid-cols-[minmax(0,260px)_minmax(0,1fr)_auto]">
+            <label>
+              <span className="pv-label">Select College</span>
+              <select
+                aria-label="Filter accounts by college"
+                value={selectedCollegeId}
+                onChange={(event) => setSelectedCollegeId(event.target.value)}
+                className="pv-input"
+              >
+                <option value="all">All Colleges ({colleges.length})</option>
+                {colleges.map((college) => (
+                  <option key={college.id} value={String(college.id)}>
+                    {college.college_name}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <label>
+              <span className="pv-label">
+                Search {directoryRole === 'faculty' ? 'Faculty' : 'Students'}
+              </span>
+              <div className="relative">
+                <SearchIcon className="pointer-events-none absolute left-3.5 top-1/2 h-4 w-4 -translate-y-1/2 text-slate-400" />
+                <input
+                  type="search"
+                  value={search}
+                  onChange={(event) => setSearch(event.target.value)}
+                  placeholder={`Search ${directoryRole === 'faculty' ? 'faculty' : 'student'} name or email`}
+                  className="pv-input pl-10"
+                />
+              </div>
+            </label>
+
+            <div className="flex flex-col justify-end">
+              <span className="pv-label">Status Filter</span>
+              <div className="inline-flex flex-wrap gap-1 rounded-xl border border-slate-200 bg-slate-100/80 p-1">
+                {[
+                  'all',
+                  'Active',
+                  'Suspended',
+                  ...(directoryRole === 'faculty' ? ['Pending'] : []),
+                ].map((statusOption) => (
+                  <button
+                    key={statusOption}
+                    type="button"
+                    onClick={() => setDirectoryStatusFilter(statusOption)}
+                    className={`rounded-lg px-3 py-1.5 text-xs font-bold transition-all ${
+                      directoryStatusFilter === statusOption
+                        ? 'bg-white text-brand-800 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    {statusOption === 'all' ? 'All' : statusOption}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {loading ? (
+            <p className="text-sm text-slate-500">Loading {directoryRole === 'faculty' ? 'faculty' : 'student'} accounts…</p>
+          ) : activeDirectoryProfiles.length === 0 ? (
+            <div className="rounded-xl border border-dashed border-slate-200 bg-slate-50/70 p-6 text-center text-sm text-slate-600">
+              No {directoryRole === 'faculty' ? 'faculty' : 'student'} accounts found
+              {selectedCollegeId !== 'all' ? ` for ${collegeNameById[selectedCollegeId] || 'the selected college'}` : ''}
+              {directoryStatusFilter !== 'all' ? ` with status "${directoryStatusFilter}"` : ''}.
+            </div>
+          ) : (
+            <>
+              {/* Mobile card layout for Accounts Directory */}
+              <div className="space-y-3 md:hidden">
+                {activeDirectoryProfiles.map((profile) => {
+                  const collegeLabel = collegeNameById[String(profile.college_id)] || (profile.college_id ? `College #${profile.college_id}` : '—');
+                  return (
+                    <article key={profile.id} className="rounded-2xl border border-slate-200/90 bg-slate-50/60 p-4 space-y-3">
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="min-w-0">
+                          <h3 className="font-bold text-slate-900">{profile.full_name || 'Unnamed account'}</h3>
+                          {profile.email ? (
+                            <a href={`mailto:${profile.email}`} className="block truncate text-xs font-medium text-brand-700 hover:underline">
+                              {profile.email}
+                            </a>
+                          ) : null}
+                          <p className="mt-1 text-xs text-slate-600">{collegeLabel}</p>
+                        </div>
+                        <StatusBadge status={profile.status || 'unknown'} />
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                            profile.email_verified_at
+                              ? 'border-sage-200 bg-sage-50 text-sage-800'
+                              : 'border-sand-200 bg-sand-50 text-sand-800'
+                          }`}
+                        >
+                          {profile.email_verified_at ? 'Email verified' : 'Email unverified'}
+                        </span>
+                        <span className="text-[11px] text-slate-500">
+                          Joined {profile.created_at ? new Date(profile.created_at).toLocaleDateString() : '—'}
+                        </span>
+                      </div>
+
+                      <div className="flex flex-wrap gap-2 border-t border-slate-200/70 pt-3">
+                        <button
+                          type="button"
+                          onClick={() => openMailModal(profile)}
+                          className="pv-btn-secondary px-3 py-1.5 text-xs"
+                        >
+                          Send Mail
+                        </button>
+                        {profile.role === 'faculty' && profile.status === 'Pending' && !profile.email_verified_at && (
+                          <button
+                            type="button"
+                            disabled={profileActionId === profile.id}
+                            onClick={() => handleResendFacultyInvite(profile)}
+                            className="pv-btn-secondary border-brand-200 bg-brand-50/70 px-3 py-1.5 text-xs text-brand-800"
+                          >
+                            {profileActionId === profile.id ? 'Sending…' : 'Resend Invite'}
+                          </button>
+                        )}
+                        {profile.role === 'faculty' && profile.status === 'Pending' && profile.email_verified_at ? (
+                          <button
+                            type="button"
+                            disabled={profileActionId === profile.id}
+                            onClick={() => handleFacultyApproval(profile)}
+                            className="pv-btn-sage px-3 py-1.5 text-xs"
+                          >
+                            {profileActionId === profile.id ? 'Saving…' : 'Approve Faculty'}
+                          </button>
+                        ) : ['student', 'faculty'].includes(profile.role) && ['Active', 'Suspended'].includes(profile.status) ? (
+                          <button
+                            type="button"
+                            disabled={profileActionId === profile.id}
+                            onClick={() => handleProfileStatus(profile, profile.status === 'Active' ? 'Suspended' : 'Active')}
+                            className={`${
+                              profile.status === 'Active' ? 'pv-btn-muted-rose' : 'pv-btn-sage'
+                            } px-3 py-1.5 text-xs`}
+                          >
+                            {profileActionId === profile.id
+                              ? 'Saving…'
+                              : profile.status === 'Active'
+                                ? 'Suspend'
+                                : 'Reactivate'}
+                          </button>
+                        ) : null}
+                      </div>
+                    </article>
+                  );
+                })}
+              </div>
+
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full min-w-[680px] text-left text-sm">
+                  <thead className="border-b border-slate-200 text-xs uppercase tracking-wider text-slate-500">
+                    <tr>
+                      <th className="py-3 pr-4">{directoryRole === 'faculty' ? 'Faculty Name' : 'Student Name'}</th>
+                      <th className="py-3 pr-4">Email</th>
+                      <th className="py-3 pr-4">College</th>
+                      <th className="py-3 pr-4">Account & Email Tags</th>
+                      <th className="py-3 pr-4">Joined</th>
+                      <th className="py-3">Access Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {activeDirectoryProfiles.map((profile) => {
+                      const collegeLabel = collegeNameById[String(profile.college_id)] || (profile.college_id ? `College #${profile.college_id}` : '—');
+                      return (
+                        <tr key={profile.id} className="hover:bg-slate-50/70">
+                          <td className="py-3.5 pr-4 font-bold text-slate-900">
+                            {profile.full_name || 'Unnamed account'}
+                          </td>
+                          <td className="py-3.5 pr-4">
+                            {profile.email ? (
+                              <a
+                                href={`mailto:${profile.email}`}
+                                className="font-medium text-brand-700 hover:underline"
+                              >
+                                {profile.email}
+                              </a>
+                            ) : (
+                              <span className="text-slate-400">—</span>
+                            )}
+                          </td>
+                          <td className="py-3.5 pr-4 text-xs font-semibold text-slate-700">
+                            {collegeLabel}
+                          </td>
+                          <td className="py-3.5 pr-4">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <StatusBadge status={profile.status || 'unknown'} />
+                              <span
+                                className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${
+                                  profile.email_verified_at
+                                    ? 'border-sage-200 bg-sage-50 text-sage-800'
+                                    : 'border-sand-200 bg-sand-50 text-sand-800'
+                                }`}
+                              >
+                                {profile.email_verified_at ? 'Email verified' : 'Email unverified'}
+                              </span>
+                            </div>
+                          </td>
+                          <td className="py-3.5 pr-4 text-xs text-slate-500">
+                            {profile.created_at ? new Date(profile.created_at).toLocaleDateString() : '—'}
+                          </td>
+                          <td className="py-3.5">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => openMailModal(profile)}
+                                className="pv-btn-secondary whitespace-nowrap px-3 py-1.5 text-xs"
+                              >
+                                Send Mail
+                              </button>
+
+                              {profile.role === 'faculty' && profile.status === 'Pending' && !profile.email_verified_at && (
+                                <button
+                                  type="button"
+                                  disabled={profileActionId === profile.id}
+                                  onClick={() => handleResendFacultyInvite(profile)}
+                                  className="pv-btn-secondary whitespace-nowrap border-brand-200 bg-brand-50/70 px-3 py-1.5 text-xs text-brand-800"
+                                >
+                                  {profileActionId === profile.id ? 'Sending…' : 'Resend Invite'}
+                                </button>
+                              )}
+
+                              {profile.role === 'faculty' && profile.status === 'Pending' && profile.email_verified_at ? (
+                                <button
+                                  type="button"
+                                  disabled={profileActionId === profile.id}
+                                  onClick={() => handleFacultyApproval(profile)}
+                                  className="pv-btn-sage whitespace-nowrap px-3 py-1.5 text-xs"
+                                >
+                                  {profileActionId === profile.id ? 'Saving…' : 'Approve Faculty'}
+                                </button>
+                              ) : ['student', 'faculty'].includes(profile.role) && ['Active', 'Suspended'].includes(profile.status) ? (
+                                <button
+                                  type="button"
+                                  disabled={profileActionId === profile.id}
+                                  onClick={() => handleProfileStatus(profile, profile.status === 'Active' ? 'Suspended' : 'Active')}
+                                  className={`${
+                                    profile.status === 'Active' ? 'pv-btn-muted-rose' : 'pv-btn-sage'
+                                  } whitespace-nowrap px-3 py-1.5 text-xs`}
+                                >
+                                  {profileActionId === profile.id
+                                    ? 'Saving…'
+                                    : profile.status === 'Active'
+                                      ? 'Suspend'
+                                      : 'Reactivate'}
+                                </button>
+                              ) : null}
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
+          )}
+        </section>
+      )}
+
+      {showSection('faq') && (
+        <section id="faq-review" className="pv-card scroll-mt-24 p-6">
+          <div className="flex flex-wrap items-end justify-between gap-3">
+            <div>
+              <h2 className="text-lg font-extrabold text-slate-900">FAQ Moderation</h2>
+              <p className="mt-0.5 text-xs text-slate-500">Answer community questions to publish them publicly, or decline them.</p>
+            </div>
+            <button type="button" onClick={() => navigate('faq')} className="text-xs font-bold text-brand-700 hover:underline">
+              View Public FAQ →
             </button>
           </div>
           {loading ? (
-            <p className="mt-5 text-sm text-slate-500">Loading projects…</p>
-          ) : recentProjects.length === 0 ? (
-            <p className="mt-5 rounded-xl bg-slate-50 p-4 text-sm text-slate-600">No recent projects to show.</p>
+            <p className="mt-5 text-sm text-slate-500">Loading questions…</p>
+          ) : pendingFaqs.length === 0 ? (
+            <p className="mt-5 rounded-xl bg-slate-50 p-4 text-sm text-slate-600">No questions are waiting for review.</p>
           ) : (
-            <div className="mt-4 divide-y divide-slate-100">
-              {recentProjects.map((project) => (
-                <div key={project.id} className="py-3">
-                  <div className="flex flex-wrap items-center justify-between gap-3">
+            <div className="mt-4 space-y-4">
+              {pendingFaqs.map((faq) => (
+                <article key={faq.id} className="rounded-2xl border border-slate-200/90 bg-slate-50/70 p-4">
+                  <div className="flex flex-wrap justify-between gap-2">
+                    <p className="font-bold text-slate-900">{faq.question}</p>
+                    <time className="text-xs text-slate-500">{faq.created_at ? new Date(faq.created_at).toLocaleDateString() : ''}</time>
+                  </div>
+                  <label className="mt-3 block">
+                    <span className="pv-label">Answer to publish</span>
+                    <textarea
+                      rows={3}
+                      maxLength={3000}
+                      value={faqAnswers[faq.id] || ''}
+                      onChange={(event) => setFaqAnswers((previous) => ({ ...previous, [faq.id]: event.target.value }))}
+                      placeholder="Write a helpful official answer…"
+                      className="pv-input bg-white"
+                    />
+                  </label>
+                  <div className="mt-3 flex justify-end gap-2">
                     <button
                       type="button"
-                      onClick={() => navigate('project-detail', { id: project.id })}
-                      className="min-w-0 flex-1 text-left hover:bg-slate-50"
+                      disabled={faqActionId === faq.id}
+                      onClick={() => handleFaqDecision(faq, 'rejected')}
+                      className="pv-btn-secondary px-3 py-1.5 text-xs"
                     >
-                      <span className="block truncate font-semibold text-slate-900">{project.title}</span>
-                      <span className="mt-1 block text-xs text-slate-500">{project.created_at ? new Date(project.created_at).toLocaleDateString() : 'Date unavailable'}</span>
+                      Reject
                     </button>
-                    <span className="shrink-0 rounded-full bg-blue-50 px-3 py-1 text-xs font-bold capitalize text-blue-800">{(project.status || 'unknown').replaceAll('_', ' ')}</span>
+                    <button
+                      type="button"
+                      disabled={faqActionId === faq.id}
+                      onClick={() => handleFaqDecision(faq, 'published')}
+                      className="pv-btn-primary px-4 py-1.5 text-xs"
+                    >
+                      {faqActionId === faq.id ? 'Saving…' : 'Answer & Publish'}
+                    </button>
                   </div>
-                  {project.status === 'pending' && (
-                    <div className="mt-2 flex gap-2">
-                      <button
-                        type="button"
-                        disabled={projectActionId === project.id}
-                        onClick={() => handleProjectModeration(project, 'approved')}
-                        className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-60"
-                      >
-                        Approve
-                      </button>
-                      <button
-                        type="button"
-                        disabled={projectActionId === project.id}
-                        onClick={() => handleProjectModeration(project, 'rejected')}
-                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700 disabled:opacity-60"
-                      >
-                        Reject
-                      </button>
-                    </div>
-                  )}
-                  {project.status === 'submitted' && (
-                    <div className="mt-2 flex gap-2">
-                      <button
-                        type="button"
-                        disabled={projectActionId === project.id}
-                        onClick={() => handleProjectModeration(project, 'verified')}
-                        className="rounded-lg bg-emerald-700 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-60"
-                      >
-                        Verify
-                      </button>
-                      <button
-                        type="button"
-                        disabled={projectActionId === project.id}
-                        onClick={() => handleProjectModeration(project, 'changes_requested')}
-                        className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700 disabled:opacity-60"
-                      >
-                        Request changes
-                      </button>
-                    </div>
-                  )}
-                </div>
+                </article>
               ))}
             </div>
           )}
-        </div>
+        </section>
+      )}
 
-        <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-          <h2 className="text-xl font-bold text-slate-950">Quick actions</h2>
-          <p className="mt-1 text-sm text-slate-500">Jump to the most-used admin tools.</p>
-          <div className="mt-5 grid gap-3">
-            <button onClick={() => document.getElementById('create-college')?.scrollIntoView({ behavior: 'smooth' })} className="flex items-center justify-between rounded-xl bg-amber-50 p-4 text-left font-bold text-amber-950 hover:bg-amber-100">
-              <span><span className="block">Add a college</span><span className="mt-1 block text-xs font-medium text-amber-800">Register an institution</span></span><span aria-hidden="true">＋</span>
-            </button>
-            <button onClick={() => document.getElementById('invite-faculty')?.scrollIntoView({ behavior: 'smooth' })} className="flex items-center justify-between rounded-xl bg-blue-50 p-4 text-left font-bold text-blue-950 hover:bg-blue-100">
-              <span><span className="block">Invite faculty</span><span className="mt-1 block text-xs font-medium text-blue-800">Send an account invitation</span></span><span aria-hidden="true">＋</span>
-            </button>
-          </div>
-          <div className="mt-5 rounded-xl border border-slate-100 p-4">
-            <p className="text-sm font-bold text-slate-800">Registered colleges</p>
-            <p className="mt-1 text-2xl font-black text-slate-950">{stats.colleges ?? '—'}</p>
-            <p className="text-xs text-slate-500">Colleges available to new student accounts</p>
-          </div>
-        </div>
-      </section>
-
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-        <div className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h2 className="text-xl font-bold text-slate-950">Accounts</h2>
-            <p className="mt-1 text-sm text-slate-500">Search the latest registered accounts. Showing up to 100.</p>
-          </div>
-          <label className="w-full sm:w-72">
-            <span className="sr-only">Search accounts</span>
-            <input
-              type="search"
-              value={search}
-              onChange={(event) => setSearch(event.target.value)}
-              placeholder="Search name, email, or role"
-              className="w-full rounded-xl border border-slate-300 px-4 py-2.5 text-sm focus:border-blue-500"
-            />
-          </label>
-        </div>
-        {loading ? (
-          <p className="mt-5 text-sm text-slate-500">Loading accounts…</p>
-        ) : filteredProfiles.length === 0 ? (
-          <p className="mt-5 rounded-xl bg-slate-50 p-4 text-sm text-slate-600">No accounts match your search.</p>
-        ) : (
-          <div className="mt-4 overflow-x-auto">
-            <table className="w-full min-w-[560px] text-left text-sm">
-              <thead className="border-b border-slate-200 text-xs uppercase tracking-wide text-slate-500">
-                <tr><th className="py-3 pr-4">Name</th><th className="py-3 pr-4">Email</th><th className="py-3 pr-4">Role</th><th className="py-3 pr-4">Status</th><th className="py-3 pr-4">College ID</th><th className="py-3 pr-4">Joined</th><th className="py-3">Actions</th></tr>
-              </thead>
-              <tbody className="divide-y divide-slate-100">
-                {filteredProfiles.map((profile) => (
-                  <tr key={profile.id}>
-                    <td className="py-3 pr-4 font-semibold text-slate-900">{profile.full_name || 'Unnamed account'}</td>
-                    <td className="py-3 pr-4 text-slate-600">{profile.email || '—'}</td>
-                    <td className="py-3 pr-4"><span className="rounded-full bg-blue-50 px-2.5 py-1 text-xs font-bold capitalize text-blue-800">{profile.role || 'unknown'}</span></td>
-                    <td className="py-3 pr-4">
-                      <span className="block capitalize text-slate-700">{profile.status || 'unknown'}</span>
-                      <span className="text-xs text-slate-500">{profile.email_verified_at ? 'Email verified' : 'Email not verified'}</span>
-                    </td>
-                    <td className="py-3 pr-4 text-slate-600">{profile.college_id || '—'}</td>
-                    <td className="py-3 pr-4 text-slate-500">{profile.created_at ? new Date(profile.created_at).toLocaleDateString() : '—'}</td>
-                    <td className="py-3">
-                      {profile.role === 'faculty' && profile.status === 'Pending' ? (
-                        <button
-                          type="button"
-                          disabled={profileActionId === profile.id}
-                          onClick={() => handleFacultyApproval(profile)}
-                          className="whitespace-nowrap rounded-lg bg-violet-700 px-3 py-1.5 text-xs font-bold text-white disabled:opacity-60"
-                        >
-                          {profileActionId === profile.id ? 'Saving…' : 'Approve faculty'}
-                        </button>
-                      ) : ['student', 'faculty'].includes(profile.role) && ['Active', 'Suspended'].includes(profile.status) ? (
-                        <button
-                          type="button"
-                          disabled={profileActionId === profile.id}
-                          onClick={() => handleProfileStatus(profile, profile.status === 'Active' ? 'Suspended' : 'Active')}
-                          className="whitespace-nowrap rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-bold text-slate-700 disabled:opacity-60"
-                        >
-                          {profileActionId === profile.id ? 'Saving…' : profile.status === 'Active' ? 'Suspend' : 'Reactivate'}
-                        </button>
-                      ) : <span className="text-xs text-slate-400">—</span>}
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        )}
-      </section>
-
-      <section id="faq-review" className="scroll-mt-24 rounded-2xl border border-slate-200 bg-white p-5 shadow-sm sm:p-6">
-        <div className="flex flex-wrap items-end justify-between gap-3">
-          <div>
-            <h2 className="text-xl font-bold text-slate-950">FAQ moderation</h2>
-            <p className="mt-1 text-sm text-slate-500">Answer questions to publish them for everyone, or reject them.</p>
-          </div>
-          <button onClick={() => navigate('faq')} className="text-sm font-bold text-[#873d4a] hover:text-[#5a2c39]">View public FAQ →</button>
-        </div>
-        {loading ? (
-          <p className="mt-5 text-sm text-slate-500">Loading questions…</p>
-        ) : pendingFaqs.length === 0 ? (
-          <p className="mt-5 rounded-xl bg-stone-50 p-4 text-sm text-slate-600">No questions are waiting for review.</p>
-        ) : (
-          <div className="mt-4 space-y-4">
-            {pendingFaqs.map((faq) => (
-              <article key={faq.id} className="rounded-2xl border border-stone-200 bg-stone-50 p-4">
-                <div className="flex flex-wrap justify-between gap-2">
-                  <p className="font-bold text-slate-900">{faq.question}</p>
-                  <time className="text-xs text-slate-500">{faq.created_at ? new Date(faq.created_at).toLocaleDateString() : ''}</time>
+      {showSection('institutions') && (
+        <section className="grid gap-6 lg:grid-cols-2">
+          <section id="create-college" className="pv-card scroll-mt-24 p-6">
+            <h2 className="text-lg font-extrabold text-slate-900">Create College</h2>
+            <p className="mt-0.5 text-xs text-slate-500">College names must be unique across ProjectVault.</p>
+            <form onSubmit={handleCreateCollege} className="mt-4 flex flex-col gap-3 sm:flex-row">
+              <label className="min-w-0 flex-1">
+                <span className="sr-only">College name</span>
+                <input
+                  value={collegeName}
+                  onChange={(event) => setCollegeName(event.target.value)}
+                  placeholder="Enter college name"
+                  maxLength={200}
+                  required
+                  className="pv-input"
+                />
+              </label>
+              <button type="submit" disabled={savingCollege || loading} className="pv-btn-primary">
+                {savingCollege ? 'Creating…' : 'Add College'}
+              </button>
+            </form>
+            <form onSubmit={handleImportColleges} className="mt-5 border-t border-slate-100 pt-5">
+              <label className="block">
+                <span className="pv-label">Batch import (up to 100 names, one per line)</span>
+                <textarea
+                  value={collegeBatch}
+                  onChange={(event) => setCollegeBatch(event.target.value)}
+                  rows={4}
+                  maxLength={24000}
+                  placeholder="Paste verified college names here, one per line"
+                  className="pv-input"
+                />
+              </label>
+              <button type="submit" disabled={savingCollege || loading} className="pv-btn-secondary mt-3">
+                {savingCollege ? 'Adding colleges…' : 'Add College List'}
+              </button>
+            </form>
+            <div className="mt-5 max-h-52 divide-y divide-slate-100 overflow-y-auto rounded-xl border border-slate-100 px-3">
+              {colleges.map((college) => (
+                <div key={college.id} className="flex items-center gap-3 py-2.5">
+                  <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-sand-100 text-xs font-bold text-sand-900">
+                    {college.college_name?.charAt(0).toUpperCase() || 'C'}
+                  </span>
+                  <span className="min-w-0 truncate text-sm font-medium text-slate-800">{college.college_name}</span>
                 </div>
-                <label className="mt-3 block">
-                  <span className="mb-1 block text-xs font-bold uppercase tracking-wide text-slate-500">Answer to publish</span>
-                  <textarea
-                    rows={3}
-                    maxLength={3000}
-                    value={faqAnswers[faq.id] || ''}
-                    onChange={(event) => setFaqAnswers((previous) => ({ ...previous, [faq.id]: event.target.value }))}
-                    placeholder="Write a helpful answer…"
-                    className="w-full rounded-xl border border-stone-300 bg-white p-3 text-sm"
-                  />
-                </label>
-                <div className="mt-3 flex justify-end gap-2">
-                  <button disabled={faqActionId === faq.id} onClick={() => handleFaqDecision(faq, 'rejected')} className="rounded-lg border border-stone-300 px-3 py-2 text-sm font-bold text-slate-700 hover:bg-white disabled:opacity-60">Reject</button>
-                  <button disabled={faqActionId === faq.id} onClick={() => handleFaqDecision(faq, 'published')} className="rounded-lg bg-[#873d4a] px-4 py-2 text-sm font-bold text-white hover:bg-[#71323d] disabled:opacity-60">{faqActionId === faq.id ? 'Saving…' : 'Answer & publish'}</button>
-                </div>
-              </article>
-            ))}
-          </div>
-        )}
-      </section>
+              ))}
+              {!loading && colleges.length === 0 && <p className="py-3 text-sm text-slate-500">No colleges have been created yet.</p>}
+            </div>
+          </section>
 
-      <section className="grid gap-6 lg:grid-cols-2">
-        <section id="create-college" className="scroll-mt-24 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h2 className="text-xl font-bold text-slate-950">Create college</h2>
-          <p className="mt-1 text-sm text-slate-600">College names must be unique.</p>
-          <form onSubmit={handleCreateCollege} className="mt-5 flex flex-col gap-3 sm:flex-row">
-            <label className="min-w-0 flex-1">
-              <span className="sr-only">College name</span>
-              <input
-                value={collegeName}
-                onChange={(event) => setCollegeName(event.target.value)}
-                placeholder="Enter college name"
-                maxLength={200}
-                required
-                className="w-full rounded-xl border border-slate-300 px-4 py-3"
-              />
-            </label>
-            <button type="submit" disabled={savingCollege || loading} className="rounded-xl bg-blue-700 px-5 py-3 font-bold text-white hover:bg-blue-800 disabled:opacity-60">
-              {savingCollege ? 'Creating…' : 'Add college'}
-            </button>
-          </form>
-          <form onSubmit={handleImportColleges} className="mt-5 border-t border-slate-100 pt-5">
-            <label className="block">
-              <span className="text-sm font-semibold text-slate-700">Add a list (up to 100 names, one per line)</span>
-              <textarea
-                value={collegeBatch}
-                onChange={(event) => setCollegeBatch(event.target.value)}
-                rows={5}
-                maxLength={24000}
-                placeholder="Paste verified college names here, one per line"
-                className="mt-2 w-full rounded-xl border border-slate-300 px-4 py-3 text-sm"
-              />
-            </label>
-            <button type="submit" disabled={savingCollege || loading} className="mt-3 rounded-xl bg-violet-700 px-5 py-3 font-bold text-white hover:bg-violet-800 disabled:opacity-60">
-              {savingCollege ? 'Adding colleges…' : 'Add college list'}
-            </button>
-          </form>
-          <div className="mt-5 max-h-52 divide-y divide-slate-100 overflow-y-auto">
-            {colleges.map((college) => (
-              <div key={college.id} className="flex items-center gap-3 py-3">
-                <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-amber-100 font-bold text-amber-900">{college.college_name?.charAt(0).toUpperCase() || 'C'}</span>
-                <span className="min-w-0 truncate font-medium text-slate-800">{college.college_name}</span>
+          <section id="invite-faculty" className="pv-card scroll-mt-24 p-6">
+            <div className="flex flex-wrap items-start justify-between gap-2">
+              <div>
+                <h2 className="text-lg font-extrabold text-slate-900">Invite Faculty</h2>
+                <p className="mt-0.5 text-xs text-slate-500">Send an institutional invitation and assign a college.</p>
               </div>
-            ))}
-            {!loading && colleges.length === 0 && <p className="py-3 text-sm text-slate-500">No colleges have been created yet.</p>}
-          </div>
-        </section>
+              <span
+                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                  mailStatus.smtpConfigured
+                    ? 'border-sage-200 bg-sage-50 text-sage-800'
+                    : 'border-brand-200 bg-brand-50 text-brand-800'
+                }`}
+              >
+                {mailStatus.smtpConfigured ? 'SMTP Email Active' : 'Link + Webmail + Inbox Ready'}
+              </span>
+            </div>
 
-        <section id="invite-faculty" className="scroll-mt-24 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-          <h2 className="text-xl font-bold text-slate-950">Invite faculty</h2>
-          <p className="mt-1 text-sm text-slate-600">Send an invitation and assign a college.</p>
-          <form onSubmit={handleCreateFaculty} className="mt-5 space-y-4">
-            <label className="block">
-              <span className="mb-1.5 block text-sm font-semibold text-slate-700">Full name</span>
-              <input value={facultyName} onChange={(event) => setFacultyName(event.target.value)} maxLength={120} autoComplete="name" required placeholder="Faculty full name" className="w-full rounded-xl border border-slate-300 px-4 py-3" />
-            </label>
-            <label className="block">
-              <span className="mb-1.5 block text-sm font-semibold text-slate-700">Email</span>
-              <input type="email" value={facultyEmail} onChange={(event) => setFacultyEmail(event.target.value)} autoComplete="email" maxLength={254} required placeholder="faculty@example.edu" className="w-full rounded-xl border border-slate-300 px-4 py-3" />
-            </label>
-            <label className="block">
-              <span className="mb-1.5 block text-sm font-semibold text-slate-700">College</span>
-              <select value={facultyCollegeId} onChange={(event) => setFacultyCollegeId(event.target.value)} required disabled={loading || colleges.length === 0} className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 disabled:bg-slate-100">
-                <option value="">{loading ? 'Loading colleges…' : 'Select a college'}</option>
-                {colleges.map((college) => <option key={college.id} value={college.id}>{college.college_name}</option>)}
-              </select>
-            </label>
-            <button type="submit" disabled={savingFaculty || loading || colleges.length === 0} className="w-full rounded-xl bg-[#352033] px-5 py-3 font-bold text-white hover:bg-[#4b2e43] disabled:cursor-not-allowed disabled:opacity-60">
-              {savingFaculty ? 'Sending invitation…' : 'Invite faculty member'}
-            </button>
-          </form>
+            <form onSubmit={handleCreateFaculty} className="mt-4 space-y-4">
+              <div>
+                <label htmlFor="faculty-name" className="pv-label">Full name</label>
+                <input
+                  id="faculty-name"
+                  value={facultyName}
+                  onChange={(event) => setFacultyName(event.target.value)}
+                  maxLength={120}
+                  autoComplete="name"
+                  required
+                  placeholder="Faculty full name"
+                  className="pv-input"
+                />
+              </div>
+              <div>
+                <label htmlFor="faculty-email" className="pv-label">Email</label>
+                <input
+                  id="faculty-email"
+                  type="email"
+                  value={facultyEmail}
+                  onChange={(event) => setFacultyEmail(event.target.value)}
+                  autoComplete="email"
+                  maxLength={254}
+                  required
+                  placeholder="faculty@example.edu"
+                  className="pv-input"
+                />
+              </div>
+              <div>
+                <label htmlFor="faculty-college" className="pv-label">College</label>
+                <select
+                  id="faculty-college"
+                  value={facultyCollegeId}
+                  onChange={(event) => setFacultyCollegeId(event.target.value)}
+                  required
+                  disabled={loading || colleges.length === 0}
+                  className="pv-input disabled:bg-slate-100"
+                >
+                  <option value="">{loading ? 'Loading colleges…' : 'Select a college'}</option>
+                  {colleges.map((college) => <option key={college.id} value={college.id}>{college.college_name}</option>)}
+                </select>
+              </div>
+              <button
+                type="submit"
+                disabled={savingFaculty || loading || colleges.length === 0}
+                className="pv-btn-primary w-full py-3"
+              >
+                {savingFaculty ? 'Sending invitation…' : 'Send Faculty Invitation'}
+              </button>
+            </form>
+
+            {inviteResult && (
+              <div className="mt-5 space-y-3 rounded-2xl border border-brand-200 bg-brand-50/50 p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-xs font-extrabold uppercase tracking-wider text-brand-800">
+                    Invitation Ready · {inviteResult.recipientEmail}
+                  </p>
+                  <span
+                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                      inviteResult.emailSent
+                        ? 'border-sage-200 bg-sage-50 text-sage-800'
+                        : 'border-sand-200 bg-sand-50 text-sand-800'
+                    }`}
+                  >
+                    {inviteResult.emailSent ? 'SMTP Sent' : 'Manual / Webmail Send'}
+                  </span>
+                </div>
+
+                {inviteResult.mailError && !inviteResult.emailSent && (
+                  <p className="text-xs leading-5 text-slate-600">
+                    {inviteResult.mailError} You can copy the invite link below or open it directly in Gmail / your Mail app so they receive it immediately.
+                  </p>
+                )}
+
+                {(inviteResult.mobileInviteUrl || inviteResult.inviteUrl) && (
+                  <div className="space-y-2">
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <input
+                        type="text"
+                        readOnly
+                        value={inviteResult.mobileInviteUrl || inviteResult.inviteUrl}
+                        aria-label="Mobile-ready faculty invitation link"
+                        className="pv-input flex-1 bg-white text-xs"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => copyInviteUrl(inviteResult.mobileInviteUrl || inviteResult.inviteUrl)}
+                        className="pv-btn-secondary whitespace-nowrap px-3.5 py-2 text-xs"
+                      >
+                        {copiedInvite ? 'Copied ✓' : 'Copy Link'}
+                      </button>
+                    </div>
+                    {inviteResult.mobileInviteUrl && inviteResult.mobileInviteUrl !== inviteResult.inviteUrl && (
+                      <p className="text-[11px] leading-4 text-slate-600">
+                        Mobile / Wi-Fi link generated using your PC&apos;s network IP so phones on the same Wi-Fi can open and accept it directly.
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap gap-2">
+                  {inviteResult.gmailComposeUrl && (
+                    <a
+                      href={inviteResult.gmailComposeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="pv-btn-primary px-3.5 py-2 text-xs"
+                    >
+                      Send via Gmail ↗
+                    </a>
+                  )}
+                  {inviteResult.mailtoUrl && (
+                    <a
+                      href={inviteResult.mailtoUrl}
+                      className="pv-btn-secondary px-3.5 py-2 text-xs"
+                    >
+                      Open Mail App ↗
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
+          </section>
         </section>
-      </section>
+      )}
+      <DeleteProjectModal
+        project={projectToDelete}
+        onClose={() => setProjectToDelete(null)}
+        onDeleted={(deleted) => {
+          setMessage(`Project "${deleted.title}" was deleted across all dashboards.`);
+          void loadDashboard();
+        }}
+      />
+
+      <Modal
+        open={Boolean(mailRecipient)}
+        title={mailRecipient ? `Send Mail to ${mailRecipient.full_name || mailRecipient.email}` : 'Send Mail'}
+        onClose={() => {
+          if (!sendingMail) {
+            setMailRecipient(null);
+            setMailDeliveryResult(null);
+            setMailModalError('');
+          }
+        }}
+      >
+        {mailRecipient && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs">
+              <p className="font-bold text-slate-900">
+                {mailRecipient.full_name || 'Account'} ({mailRecipient.role})
+              </p>
+              <p className="mt-0.5 text-slate-600">{mailRecipient.email}</p>
+            </div>
+
+            <div className="flex flex-wrap gap-1.5">
+              {[
+                [
+                  'Account Status Notice',
+                  `Hello ${mailRecipient.full_name || ''},\n\nThis is an official update regarding your ProjectVault ${mailRecipient.role} account.\n\nPlease sign in to your ProjectVault dashboard to review the latest updates.\n\nRegards,\nProjectVault Administration`,
+                ],
+                [
+                  'Proposal / Verification Update',
+                  `Hello ${mailRecipient.full_name || ''},\n\nPlease check your ProjectVault workspace for pending proposal or verification actions.\n\nRegards,\nProjectVault Administration`,
+                ],
+              ].map(([tplSubject, tplBody]) => (
+                <button
+                  key={tplSubject}
+                  type="button"
+                  onClick={() => {
+                    setMailSubject(tplSubject);
+                    setMailBody(tplBody);
+                  }}
+                  className="rounded-full border border-brand-200 bg-brand-50 px-3 py-1 text-[11px] font-semibold text-brand-800 hover:bg-brand-100"
+                >
+                  Use: {tplSubject}
+                </button>
+              ))}
+            </div>
+
+            {mailModalError && (
+              <p role="alert" className="pv-alert-error">
+                {mailModalError}
+              </p>
+            )}
+
+            {mailDeliveryResult && (
+              <div className="space-y-3 rounded-xl border border-sage-200 bg-sage-50/70 p-4 text-xs text-sage-900">
+                <p className="font-bold">{mailDeliveryResult.message}</p>
+                <div className="flex flex-wrap gap-2">
+                  {mailDeliveryResult.gmailComposeUrl && (
+                    <a
+                      href={mailDeliveryResult.gmailComposeUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="pv-btn-primary px-3 py-1.5 text-xs"
+                    >
+                      Open in Gmail ↗
+                    </a>
+                  )}
+                  {mailDeliveryResult.mailtoUrl && (
+                    <a
+                      href={mailDeliveryResult.mailtoUrl}
+                      className="pv-btn-secondary px-3 py-1.5 text-xs"
+                    >
+                      Open Mail App ↗
+                    </a>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <form onSubmit={handleSendMail} className="space-y-3.5">
+              <div>
+                <label htmlFor="admin-mail-subject" className="pv-label">Subject</label>
+                <input
+                  id="admin-mail-subject"
+                  required
+                  maxLength={200}
+                  value={mailSubject}
+                  onChange={(event) => setMailSubject(event.target.value)}
+                  placeholder="Enter email subject"
+                  className="pv-input"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="admin-mail-body" className="pv-label">Message</label>
+                <textarea
+                  id="admin-mail-body"
+                  required
+                  rows={5}
+                  maxLength={5000}
+                  value={mailBody}
+                  onChange={(event) => setMailBody(event.target.value)}
+                  placeholder="Write your message to this user..."
+                  className="pv-input"
+                />
+              </div>
+
+              <div className="flex justify-end gap-2 border-t border-slate-100 pt-3">
+                <button
+                  type="button"
+                  disabled={sendingMail}
+                  onClick={() => setMailRecipient(null)}
+                  className="pv-btn-secondary"
+                >
+                  Close
+                </button>
+                <button
+                  type="submit"
+                  disabled={sendingMail}
+                  className="pv-btn-primary"
+                >
+                  {sendingMail ? 'Sending…' : 'Send Mail & Deliver to Inbox'}
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+      </Modal>
     </div>
   );
 }

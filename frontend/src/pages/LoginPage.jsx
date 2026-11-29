@@ -2,6 +2,8 @@ import { useState } from 'react';
 import { supabase, isApiConfigured } from '../lib/supabase.js';
 import { authClient, isNeonAuthConfigured } from '../lib/neonAuth.js';
 import { useAuth } from '../context/AuthContext.jsx';
+import PageBanner from '../components/PageBanner.jsx';
+import { EyeIcon } from '../components/Icons.jsx';
 
 const roleLabels = {
   student: 'student',
@@ -19,6 +21,7 @@ export default function LoginPage({ navigate, intendedRole }) {
   const { user, setUser } = useAuth();
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [verificationCode, setVerificationCode] = useState('');
   const [showVerification, setShowVerification] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -172,209 +175,260 @@ export default function LoginPage({ navigate, intendedRole }) {
 
   if (user) {
     return (
-      <section className="mx-auto max-w-md rounded-2xl border bg-white p-8 shadow-sm">
-        <h1 className="text-2xl font-bold text-slate-900">You are signed in</h1>
-        <p className="mt-2 text-slate-600">
-          Account: {user.full_name || user.name || user.email}
-        </p>
-        {intendedRole && user.role !== intendedRole && (
-          <p role="status" className="mt-3 rounded-xl bg-peach-50 p-3 text-sm text-peach-800">
-            This sign-in is for {roleLabels[intendedRole] || intendedRole} access. Your account is {roleLabels[user.role] || user.role}; use its dashboard to continue.
-          </p>
-        )}
-        {notice && (
-          <p role="status" className="mt-3 rounded-xl bg-peach-50 p-3 text-sm text-peach-800">
-            {notice}
-          </p>
-        )}
-        <button
-          onClick={() => navigate(dashboardForRole[user.role] || 'landing')}
-          className="mt-6 w-full rounded-lg bg-vio px-4 py-3 font-semibold text-white"
-        >
-          Go to dashboard
-        </button>
-      </section>
+      <div className="mx-auto max-w-2xl space-y-6">
+        <PageBanner
+          eyebrow="Authenticated Session"
+          title="You are signed in"
+          subtitle={`Active account: ${user.full_name || user.name || user.email}`}
+          image="/images/study-lounge.jpg"
+          compact
+        />
+        <section className="pv-card p-6 sm:p-8">
+          {intendedRole && user.role !== intendedRole && (
+            <p role="status" className="pv-alert-warn mb-4">
+              This sign-in is for {roleLabels[intendedRole] || intendedRole} access. Your account is {roleLabels[user.role] || user.role}; use its dashboard to continue.
+            </p>
+          )}
+          {notice && (
+            <p role="status" className="pv-alert-info mb-4">
+              {notice}
+            </p>
+          )}
+          <button
+            type="button"
+            onClick={() => navigate(dashboardForRole[user.role] || 'landing')}
+            className="pv-btn-primary w-full py-3"
+          >
+            Go to Dashboard
+          </button>
+        </section>
+      </div>
     );
   }
 
   return (
-    <section className="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-      <h1 className="text-3xl font-bold text-slate-900">
-        {intendedRoleName
-          ? `${intendedRoleName[0].toUpperCase()}${intendedRoleName.slice(1)} sign in`
-          : 'Welcome back'}
-      </h1>
-      <p className="mt-2 text-slate-600">
-        {intendedRole
-          ? `Sign in with your ${roleLabels[intendedRole] || intendedRole} account.`
-          : 'Sign in to continue to ProjectVault.'}
-      </p>
-      <p className="mt-2 text-sm leading-6 text-slate-500">
-        Confirmed email and the account role stored by ProjectVault determine which workspace opens. Email text alone never grants faculty or admin access.
-      </p>
-      {intendedRole && (
-        <p className="mt-4 rounded-xl border border-lavender-200 bg-lavender-50 p-3 text-sm text-lavender-800">
-          This sign-in is for the {roleLabels[intendedRole] || intendedRole} workspace. Your account role determines which dashboards you can access.
-        </p>
-      )}
+    <div className="mx-auto max-w-4xl space-y-6">
+      <PageBanner
+        eyebrow="ProjectVault Authentication"
+        title={
+          intendedRoleName
+            ? `${intendedRoleName[0].toUpperCase()}${intendedRoleName.slice(1)} Sign In`
+            : 'Welcome back to ProjectVault'
+        }
+        subtitle={
+          intendedRole
+            ? `Sign in with your verified ${roleLabels[intendedRole] || intendedRole} account to access your workspace.`
+            : 'Sign in with your academic credentials to access proposals, reviews, and verified projects.'
+        }
+        image="/images/study-lounge.jpg"
+        compact
+      />
 
-      {(!isApiConfigured || !isNeonAuthConfigured) && (
-        <p className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
-          The ProjectVault API is not configured. Check your local environment settings.
-        </p>
-      )}
+      <div className="grid gap-6 md:grid-cols-[1.2fr_.8fr]">
+        <section className="pv-card p-6 sm:p-8">
+          {intendedRole && (
+            <p className="pv-alert-info mb-4">
+              This sign-in targets the {roleLabels[intendedRole] || intendedRole} workspace. Your verified account role determines dashboard access.
+            </p>
+          )}
 
-      {error && (
-        <p role="alert" className="mt-4 rounded-lg bg-peach-50 p-3 text-sm text-peach-800">
-          {error}
-        </p>
-      )}
+          {(!isApiConfigured || !isNeonAuthConfigured) && (
+            <p className="pv-alert-warn mb-4">
+              The ProjectVault API is not configured. Check your local environment settings.
+            </p>
+          )}
 
-      {notice && (
-        <p role="status" className="mt-4 rounded-lg bg-sage-50 p-3 text-sm text-sage-800">
-          {notice}
-        </p>
-      )}
+          {error && (
+            <p role="alert" className="pv-alert-error mb-4">
+              {error}
+            </p>
+          )}
 
-      {showVerification ? (
-        <form onSubmit={handleVerifyEmail} className="mt-6 space-y-4">
-          <div>
-            <label htmlFor="verification-email" className="mb-1 block text-sm font-medium">
-              Email address
-            </label>
-            <input
-              id="verification-email"
-              type="email"
-              autoComplete="email"
-              required
-              value={email}
-              onChange={(e) => setEmail(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-3 outline-none focus:border-violet-500"
-              placeholder="you@college.edu"
-            />
-          </div>
-          <div>
-            <label htmlFor="verification-code" className="mb-1 block text-sm font-medium">
-              Email verification code
-            </label>
-            <input
-              id="verification-code"
-              type="text"
-              inputMode="numeric"
-              autoComplete="one-time-code"
-              required
-              value={verificationCode}
-              onChange={(e) => setVerificationCode(e.target.value)}
-              className="w-full rounded-lg border border-slate-300 px-3 py-3 outline-none focus:border-violet-500"
-              placeholder="Enter the code from your email"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={verificationBusy || resendBusy}
-            className="w-full rounded-lg bg-vio px-4 py-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {verificationBusy ? 'Verifying...' : 'Verify email'}
-          </button>
-          <button
-            type="button"
-            onClick={handleResendVerificationCode}
-            disabled={verificationBusy || resendBusy}
-            className="w-full rounded-lg border border-violet-200 px-4 py-3 font-semibold text-violet-700 disabled:cursor-not-allowed disabled:opacity-60"
-          >
-            {resendBusy ? 'Sending code...' : 'Send a new code'}
-          </button>
-          <button
-            type="button"
-            onClick={() => {
-              setShowVerification(false);
-              setError('');
-              setNotice('');
-            }}
-            className="w-full text-sm font-semibold text-violet-700 underline"
-          >
-            Back to sign in
-          </button>
-        </form>
-      ) : (
-      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-        <div>
-          <label htmlFor="login-email" className="mb-1 block text-sm font-medium">
-            Email address
-          </label>
-          <input
-            id="login-email"
-            type="email"
-            autoComplete="email"
-            required
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3 py-3 outline-none focus:border-violet-500"
-            placeholder="you@college.edu"
-          />
-        </div>
+          {notice && (
+            <p role="status" className="pv-alert-success mb-4">
+              {notice}
+            </p>
+          )}
 
-        <div>
-          <label htmlFor="login-password" className="mb-1 block text-sm font-medium">
-            Password
-          </label>
-          <input
-            id="login-password"
-            type="password"
-            autoComplete="current-password"
-            required
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3 py-3 outline-none focus:border-violet-500"
-            placeholder="Enter your password"
-          />
-        </div>
+          {showVerification ? (
+            <form onSubmit={handleVerifyEmail} className="space-y-4">
+              <div>
+                <h2 className="text-lg font-extrabold text-slate-900">Verify Your Email</h2>
+                <p className="mt-1 text-xs text-slate-500">Enter the numeric verification code sent to your email address.</p>
+              </div>
+              <div>
+                <label htmlFor="verification-email" className="pv-label">
+                  Email address
+                </label>
+                <input
+                  id="verification-email"
+                  type="email"
+                  autoComplete="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className="pv-input"
+                  placeholder="you@college.edu"
+                />
+              </div>
+              <div>
+                <label htmlFor="verification-code" className="pv-label">
+                  Email verification code
+                </label>
+                <input
+                  id="verification-code"
+                  type="text"
+                  inputMode="numeric"
+                  autoComplete="one-time-code"
+                  required
+                  value={verificationCode}
+                  onChange={(e) => setVerificationCode(e.target.value)}
+                  className="pv-input"
+                  placeholder="Enter the code from your email"
+                />
+              </div>
+              <button
+                type="submit"
+                disabled={verificationBusy || resendBusy}
+                className="pv-btn-primary w-full py-3"
+              >
+                {verificationBusy ? 'Verifying...' : 'Verify Email'}
+              </button>
+              <button
+                type="button"
+                onClick={handleResendVerificationCode}
+                disabled={verificationBusy || resendBusy}
+                className="pv-btn-secondary w-full py-2.5"
+              >
+                {resendBusy ? 'Sending code...' : 'Send a New Code'}
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setShowVerification(false);
+                  setError('');
+                  setNotice('');
+                }}
+                className="w-full text-center text-xs font-semibold text-brand-700 hover:underline"
+              >
+                Back to sign in
+              </button>
+            </form>
+          ) : (
+            <form onSubmit={handleSubmit} className="space-y-4">
+              <div>
+                <label htmlFor="login-email" className="pv-label">
+                  Email address
+                </label>
+                <input
+                  id="login-email"
+                  type="email"
+                  autoComplete="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  className="pv-input"
+                  placeholder="you@college.edu"
+                />
+              </div>
 
-        <div className="text-right">
-          <button
-            type="button"
-            onClick={handlePasswordReset}
-            disabled={resetBusy || busy || !isApiConfigured}
-            className="text-sm font-semibold text-violet-700 underline disabled:opacity-60"
-          >
-            {resetBusy ? 'Sending request...' : 'Forgot password?'}
-          </button>
-        </div>
+              <div>
+                <label htmlFor="login-password" className="pv-label">
+                  Password
+                </label>
+                <div className="relative">
+                  <input
+                    id="login-password"
+                    type={showPassword ? 'text' : 'password'}
+                    autoComplete="current-password"
+                    required
+                    value={password}
+                    onChange={(e) => setPassword(e.target.value)}
+                    className="pv-input pr-11"
+                    placeholder="Enter your password"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => setShowPassword((prev) => !prev)}
+                    aria-label={showPassword ? 'Hide password' : 'Show password'}
+                    className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                  >
+                    <EyeIcon off={showPassword} className="h-4 w-4" />
+                  </button>
+                </div>
+              </div>
 
-        <button
-          type="submit"
-          disabled={busy || resetBusy || !isApiConfigured}
-          className="w-full rounded-lg bg-vio px-4 py-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {busy ? 'Signing in...' : 'Sign in'}
-        </button>
-      </form>
-      )}
+              <div className="flex items-center justify-between text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowVerification(true);
+                    setError('');
+                    setNotice('');
+                  }}
+                  className="font-semibold text-brand-700 hover:underline"
+                >
+                  I have a verification code
+                </button>
+                <button
+                  type="button"
+                  onClick={handlePasswordReset}
+                  disabled={resetBusy || busy || !isApiConfigured}
+                  className="font-semibold text-brand-700 hover:underline disabled:opacity-60"
+                >
+                  {resetBusy ? 'Sending request...' : 'Forgot password?'}
+                </button>
+              </div>
 
-      <p className="mt-6 text-center text-sm text-slate-600">
-        {showVerification ? (
-          'Use the numeric code sent to your email address.'
-        ) : (
-          <>
+              <button
+                type="submit"
+                disabled={busy || resetBusy || !isApiConfigured}
+                className="pv-btn-primary w-full py-3"
+              >
+                {busy ? 'Signing in...' : 'Sign In'}
+              </button>
+            </form>
+          )}
+
+          <p className="mt-6 border-t border-slate-100 pt-4 text-center text-sm text-slate-600">
+            New to ProjectVault?{' '}
             <button
               type="button"
-              onClick={() => {
-                setShowVerification(true);
-                setError('');
-                setNotice('');
-              }}
-              className="font-semibold text-violet-700 underline"
+              onClick={() => navigate('register')}
+              className="font-bold text-brand-700 hover:underline"
             >
-              I have a verification code
-            </button>
-            <br />
-            New to ProjectVault?{' '}
-            <button onClick={() => navigate('register')} className="font-semibold text-violet-700">
               Create an account
             </button>
-          </>
-        )}
-      </p>
-    </section>
+          </p>
+        </section>
+
+        <aside className="pv-card flex flex-col justify-between overflow-hidden">
+          <div className="relative h-40 overflow-hidden bg-slate-100">
+            <img src="/images/portal-backdrop.jpg" alt="" className="h-full w-full object-cover" />
+            <div className="absolute inset-0 bg-gradient-to-t from-[#3f4a5e]/75 via-[#3f4a5e]/25 to-transparent" />
+            <p className="absolute bottom-3 left-4 text-xs font-bold uppercase tracking-wider text-white">
+              Verified Access Policy
+            </p>
+          </div>
+          <div className="flex-1 space-y-3 p-5 text-sm text-slate-600">
+            <h2 className="text-base font-extrabold text-slate-900">Role-Secured Workspaces</h2>
+            <p className="leading-6">
+              Confirmed email and the account role stored by ProjectVault determine which workspace opens. Email text alone never grants faculty or admin access.
+            </p>
+            <div className="rounded-xl border border-slate-200/80 bg-slate-50/80 p-3.5 text-xs leading-5 text-slate-600">
+              Need help getting started? Visit the{' '}
+              <button
+                type="button"
+                onClick={() => navigate('faq')}
+                className="font-bold text-brand-700 hover:underline"
+              >
+                FAQ & Help Center
+              </button>
+              .
+            </div>
+          </div>
+        </aside>
+      </div>
+    </div>
   );
 }

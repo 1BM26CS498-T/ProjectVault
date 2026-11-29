@@ -1,7 +1,10 @@
-﻿import { useEffect, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { supabase } from '../lib/supabase.js';
 import { authClient } from '../lib/neonAuth.js';
+import PageBanner from '../components/PageBanner.jsx';
+import ProjectCardSkeleton from '../components/ProjectCardSkeleton.jsx';
+import { EyeIcon } from '../components/Icons.jsx';
 
 export default function ProfilePage() {
   const { user } = useAuth();
@@ -16,6 +19,7 @@ export default function ProfilePage() {
   const [currentPassword, setCurrentPassword] = useState('');
   const [newPassword, setNewPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPasswords, setShowPasswords] = useState(false);
   const [passwordBusy, setPasswordBusy] = useState(false);
   const [passwordMessage, setPasswordMessage] = useState('');
   const [passwordError, setPasswordError] = useState('');
@@ -152,106 +156,160 @@ export default function ProfilePage() {
       setPasswordBusy(false);
     }
   }
-  if (loading) {
-    return <div className="rounded-xl border bg-white p-6">Loading your profile...</div>;
-  }
 
   return (
-    <section className="mx-auto max-w-2xl space-y-6">
-      <div>
-        <h1 className="text-3xl font-bold text-slate-900">My Profile</h1>
-        <p className="mt-2 text-slate-600">
-          View your account details and update your personal information.
-        </p>
-      </div>
+    <div className="mx-auto max-w-3xl space-y-6">
+      <PageBanner
+        eyebrow="Account Settings"
+        title="My Profile"
+        subtitle="Manage your academic profile details, institutional affiliation, and account security."
+        image="/images/portal-backdrop.jpg"
+        compact
+      />
 
-      <form onSubmit={saveProfile} className="space-y-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div>
-          <label htmlFor="profile-name" className="mb-1 block text-sm font-medium text-slate-700">
-            Full name
-          </label>
-          <input
-            id="profile-name"
-            value={fullName}
-            onChange={(event) => setFullName(event.target.value)}
-            required
-            maxLength={100}
-            className="w-full rounded-lg border border-slate-300 px-3 py-2 outline-none focus:border-violet-500 focus:ring-2 focus:ring-violet-100"
-          />
-        </div>
+      {loading ? (
+        <ProjectCardSkeleton count={2} layout="list" />
+      ) : (
+        <div className="space-y-6">
+          <form onSubmit={saveProfile} className="pv-card space-y-5 p-6 sm:p-8">
+            <div className="border-b border-slate-100 pb-3">
+              <h2 className="text-lg font-extrabold text-slate-900">Personal Information</h2>
+              <p className="mt-0.5 text-xs text-slate-500">Your verified role and institution are managed by ProjectVault.</p>
+            </div>
 
-        <div>
-          <label htmlFor="profile-email" className="mb-1 block text-sm font-medium text-slate-700">
-            Email address
-          </label>
-          <input
-            id="profile-email"
-            value={email}
-            readOnly
-            className="w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-slate-600"
-          />
-          <p className="mt-1 text-xs text-slate-500">Contact an administrator if your email address needs to change.</p>
-        </div>
+            <div>
+              <label htmlFor="profile-name" className="pv-label">
+                Full name
+              </label>
+              <input
+                id="profile-name"
+                value={fullName}
+                onChange={(event) => setFullName(event.target.value)}
+                required
+                maxLength={100}
+                className="pv-input"
+              />
+            </div>
 
-        <div>
-          <label htmlFor="profile-role" className="mb-1 block text-sm font-medium text-slate-700">
-            Role
-          </label>
-          <input
-            id="profile-role"
-            value={role}
-            readOnly
-            className="w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-slate-600"
-          />
-        </div>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="profile-email" className="pv-label">
+                  Email address
+                </label>
+                <input
+                  id="profile-email"
+                  value={email}
+                  readOnly
+                  className="pv-input cursor-not-allowed bg-slate-100 text-slate-600"
+                />
+                <p className="mt-1 text-xs text-slate-500">Contact an administrator to update your email.</p>
+              </div>
 
-        <div>
-          <label htmlFor="profile-college" className="mb-1 block text-sm font-medium text-slate-700">
-            College
-          </label>
-          <input
-            id="profile-college"
-            value={college || 'No college assigned'}
-            readOnly
-            className="w-full rounded-lg border border-slate-200 bg-slate-100 px-3 py-2 text-slate-600"
-          />
-        </div>
+              <div>
+                <label htmlFor="profile-role" className="pv-label">
+                  Role
+                </label>
+                <input
+                  id="profile-role"
+                  value={role}
+                  readOnly
+                  className="pv-input cursor-not-allowed bg-slate-100 capitalize text-slate-600"
+                />
+              </div>
+            </div>
 
-        {error && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-        {message && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-700">{message}</p>}
+            <div>
+              <label htmlFor="profile-college" className="pv-label">
+                College
+              </label>
+              <input
+                id="profile-college"
+                value={college || 'No college assigned'}
+                readOnly
+                className="pv-input cursor-not-allowed bg-slate-100 text-slate-600"
+              />
+            </div>
 
-        <button
-          type="submit"
-          disabled={saving}
-          className="rounded-lg bg-violet-600 px-5 py-2.5 font-semibold text-white hover:bg-violet-700 disabled:opacity-60"
-        >
-          {saving ? 'Saving...' : 'Save Changes'}
-        </button>
-      </form>
-      <form onSubmit={changePassword} className="space-y-5 rounded-2xl border border-slate-200 bg-white p-6 shadow-sm">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900">Change Password</h2>
-          <p className="mt-1 text-sm text-slate-600">Enter your current password and choose a new one.</p>
+            {error && <p role="alert" className="pv-alert-error">{error}</p>}
+            {message && <p role="status" className="pv-alert-success">{message}</p>}
+
+            <button
+              type="submit"
+              disabled={saving}
+              className="pv-btn-primary"
+            >
+              {saving ? 'Saving...' : 'Save Changes'}
+            </button>
+          </form>
+
+          <form onSubmit={changePassword} className="pv-card space-y-5 p-6 sm:p-8">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
+              <div>
+                <h2 className="text-lg font-extrabold text-slate-900">Change Password</h2>
+                <p className="mt-0.5 text-xs text-slate-500">Enter your current password and choose a strong new password.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowPasswords((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-slate-200 bg-slate-50 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+              >
+                <EyeIcon off={showPasswords} className="h-3.5 w-3.5" />
+                {showPasswords ? 'Hide' : 'Show'}
+              </button>
+            </div>
+
+            <div>
+              <label htmlFor="current-password" className="pv-label">Current password</label>
+              <input
+                id="current-password"
+                type={showPasswords ? 'text' : 'password'}
+                autoComplete="current-password"
+                required
+                value={currentPassword}
+                onChange={(e) => setCurrentPassword(e.target.value)}
+                className="pv-input"
+              />
+            </div>
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="new-password" className="pv-label">New password</label>
+                <input
+                  id="new-password"
+                  type={showPasswords ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  minLength={8}
+                  required
+                  value={newPassword}
+                  onChange={(e) => setNewPassword(e.target.value)}
+                  className="pv-input"
+                />
+                <p className="mt-1 text-xs text-slate-500">Use at least 8 characters.</p>
+              </div>
+              <div>
+                <label htmlFor="confirm-password" className="pv-label">Confirm new password</label>
+                <input
+                  id="confirm-password"
+                  type={showPasswords ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  minLength={8}
+                  required
+                  value={confirmPassword}
+                  onChange={(e) => setConfirmPassword(e.target.value)}
+                  className="pv-input"
+                />
+              </div>
+            </div>
+
+            {passwordError && <p role="alert" className="pv-alert-error">{passwordError}</p>}
+            {passwordMessage && <p role="status" className="pv-alert-success">{passwordMessage}</p>}
+
+            <button type="submit" disabled={passwordBusy} className="pv-btn-primary">
+              {passwordBusy ? 'Changing password...' : 'Change Password'}
+            </button>
+          </form>
         </div>
-        <div>
-          <label htmlFor="current-password" className="mb-1 block text-sm font-medium text-slate-700">Current password</label>
-          <input id="current-password" type="password" autoComplete="current-password" required value={currentPassword} onChange={e => setCurrentPassword(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2" />
-        </div>
-        <div>
-          <label htmlFor="new-password" className="mb-1 block text-sm font-medium text-slate-700">New password</label>
-          <input id="new-password" type="password" autoComplete="new-password" minLength={8} required value={newPassword} onChange={e => setNewPassword(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2" />
-          <p className="mt-1 text-xs text-slate-500">Use at least 8 characters.</p>
-        </div>
-        <div>
-          <label htmlFor="confirm-password" className="mb-1 block text-sm font-medium text-slate-700">Confirm new password</label>
-          <input id="confirm-password" type="password" autoComplete="new-password" minLength={8} required value={confirmPassword} onChange={e => setConfirmPassword(e.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-2" />
-        </div>
-        {passwordError && <p role="alert" className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{passwordError}</p>}
-        {passwordMessage && <p role="status" className="rounded-lg bg-green-50 p-3 text-sm text-green-700">{passwordMessage}</p>}
-        <button type="submit" disabled={passwordBusy} className="rounded-lg bg-violet-600 px-5 py-2.5 font-semibold text-white hover:bg-violet-700 disabled:opacity-60">
-          {passwordBusy ? 'Changing password...' : 'Change Password'}
-        </button>
-      </form>
-    </section>
+      )}
+    </div>
   );
 }

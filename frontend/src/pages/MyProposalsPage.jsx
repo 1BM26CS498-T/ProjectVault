@@ -1,6 +1,10 @@
-﻿import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { supabase } from '../lib/supabase.js';
+import PageBanner from '../components/PageBanner.jsx';
+import StatusBadge from '../components/StatusBadge.jsx';
+import ProjectCardSkeleton from '../components/ProjectCardSkeleton.jsx';
+import DeleteProjectModal, { PROJECTS_CHANGED_EVENT } from '../components/DeleteProjectModal.jsx';
 
 export default function MyProposalsPage({ navigate }) {
   const { user } = useAuth();
@@ -10,6 +14,7 @@ export default function MyProposalsPage({ navigate }) {
   const [savingId, setSavingId] = useState(null);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
+  const [projectToDelete, setProjectToDelete] = useState(null);
 
   const loadProposals = useCallback(async () => {
     if (!user?.id || user.role !== 'faculty' || !supabase) {
@@ -40,6 +45,14 @@ export default function MyProposalsPage({ navigate }) {
 
   useEffect(() => {
     void loadProposals();
+  }, [loadProposals]);
+
+  useEffect(() => {
+    const onProjectsChanged = () => {
+      void loadProposals();
+    };
+    window.addEventListener(PROJECTS_CHANGED_EVENT, onProjectsChanged);
+    return () => window.removeEventListener(PROJECTS_CHANGED_EVENT, onProjectsChanged);
   }, [loadProposals]);
 
   async function reviewProposal(project, decision) {
@@ -119,94 +132,95 @@ export default function MyProposalsPage({ navigate }) {
 
   if (user?.role !== 'faculty') {
     return (
-      <section className="rounded-xl border bg-white p-6">
-        <h1 className="text-2xl font-bold">Faculty Proposal Reviews</h1>
-        <p className="mt-2 text-slate-600">
-          This page is available to faculty members only.
-        </p>
-        <button
-          onClick={() => navigate('dashboard')}
-          className="mt-4 rounded-lg border px-4 py-2"
-        >
-          Back to dashboard
-        </button>
-      </section>
+      <div className="mx-auto max-w-3xl space-y-6">
+        <PageBanner
+          eyebrow="Faculty Review"
+          title="Proposal Reviews"
+          subtitle="Restricted to faculty guides."
+          image="/images/study-lounge.jpg"
+          compact
+        />
+        <section className="pv-card p-6">
+          <p className="text-sm text-slate-600">This page is available to faculty members only.</p>
+          <button type="button" onClick={() => navigate('dashboard')} className="pv-btn-secondary mt-4">
+            Back to Dashboard
+          </button>
+        </section>
+      </div>
     );
   }
 
   return (
-    <section>
-      <div className="flex flex-wrap items-start justify-between gap-4">
-        <div>
-          <h1 className="text-3xl font-bold">Proposal Reviews</h1>
-          <p className="mt-2 text-slate-600">
-            Review project ideas assigned to you and record your decision.
-          </p>
-        </div>
-
-        <button
-          onClick={loadProposals}
-          disabled={loading}
-          className="rounded-lg border bg-white px-4 py-2 font-medium disabled:opacity-60"
-        >
-          {loading ? 'Loading...' : 'Refresh'}
-        </button>
-      </div>
+    <div className="space-y-6">
+      <PageBanner
+        eyebrow="Faculty Review Queue"
+        title="Proposal Reviews"
+        subtitle="Evaluate new student project proposals assigned to you, share structured feedback, and record your official decision."
+        image="/images/collaboration-studio.jpg"
+        actions={
+          <button
+            type="button"
+            onClick={loadProposals}
+            disabled={loading}
+            className="rounded-xl border border-white/25 bg-white/15 px-4 py-2 text-sm font-semibold text-white backdrop-blur-sm hover:bg-white/25"
+          >
+            {loading ? 'Refreshing…' : 'Refresh Queue'}
+          </button>
+        }
+      />
 
       {error && (
-        <p role="alert" className="mt-5 rounded-lg bg-red-50 p-4 text-sm text-red-700">
+        <p role="alert" className="pv-alert-error">
           {error}
         </p>
       )}
 
       {message && (
-        <p role="status" className="mt-5 rounded-lg bg-green-50 p-4 text-sm text-green-800">
+        <p role="status" className="pv-alert-success">
           {message}
         </p>
       )}
 
       {loading ? (
-        <p className="mt-6 text-slate-600">Loading assigned proposals...</p>
+        <ProjectCardSkeleton count={3} layout="list" />
       ) : proposals.length === 0 ? (
-        <div className="mt-6 rounded-xl border bg-white p-8 text-center">
-          <h2 className="text-xl font-semibold">No proposals assigned yet</h2>
-          <p className="mt-2 text-slate-600">
-            New proposals assigned to you will appear here when students submit them.
+        <div className="pv-card p-10 text-center">
+          <h2 className="text-xl font-extrabold text-slate-900">No proposals assigned right now</h2>
+          <p className="mt-2 text-sm text-slate-600">
+            New proposals assigned to you will appear here as students submit them.
           </p>
-          <button
-            onClick={loadProposals}
-            className="mt-5 rounded-lg bg-violet-700 px-5 py-2.5 font-semibold text-white"
-          >
-            Check again
+          <button type="button" onClick={loadProposals} className="pv-btn-primary mt-5">
+            Check Again
           </button>
         </div>
       ) : (
-        <div className="mt-6 space-y-5">
-          {proposals.map((project) => (
-            <article key={project.id} className="rounded-xl border bg-white p-6 shadow-sm">
+        <div className="space-y-5">
+          {proposals.map((project, index) => (
+            <article
+              key={project.id}
+              className="pv-card animate-fade-up space-y-4 p-6"
+              style={{ animationDelay: `${Math.min(index, 6) * 55}ms` }}
+            >
               <div className="flex flex-wrap items-start justify-between gap-3">
-                <h2 className="text-xl font-bold">{project.title}</h2>
-                <span className="rounded-full bg-amber-100 px-3 py-1 text-sm font-medium text-amber-800">
-                  Pending review
-                </span>
+                <div>
+                  <h2 className="text-xl font-extrabold text-slate-900">{project.title}</h2>
+                  <p className="mt-1 text-xs text-slate-500">Student ID: {project.student_id}</p>
+                </div>
+                <StatusBadge status="pending" />
               </div>
 
-              <p className="mt-3 whitespace-pre-wrap text-slate-700">
+              <p className="whitespace-pre-wrap text-sm leading-6 text-slate-600">
                 {project.description}
               </p>
 
-              <p className="mt-4 text-sm text-slate-500">
-                Student ID: {project.student_id}
-              </p>
-
               {Array.isArray(project.technologies) && project.technologies.length > 0 && (
-                <div className="mt-4">
-                  <p className="text-sm font-semibold text-slate-700">Technologies</p>
-                  <div className="mt-2 flex flex-wrap gap-2">
+                <div>
+                  <p className="pv-label">Technologies</p>
+                  <div className="flex flex-wrap gap-1.5">
                     {project.technologies.map((technology) => (
                       <span
                         key={technology}
-                        className="rounded-full bg-violet-50 px-3 py-1 text-sm text-violet-800"
+                        className="rounded-full border border-sage-200 bg-sage-50 px-3 py-0.5 text-xs font-semibold text-sage-800"
                       >
                         {technology}
                       </span>
@@ -216,25 +230,22 @@ export default function MyProposalsPage({ navigate }) {
               )}
 
               {project.github_url && (
-                <p className="mt-4 break-all text-sm">
-                  <span className="font-semibold">GitHub: </span>
+                <p className="break-all text-sm">
+                  <span className="font-semibold text-slate-700">GitHub: </span>
                   <a
                     href={project.github_url}
                     target="_blank"
                     rel="noreferrer"
-                    className="text-violet-700 underline"
+                    className="font-semibold text-brand-700 hover:underline"
                   >
-                    {project.github_url}
+                    {project.github_url} ↗
                   </a>
                 </p>
               )}
 
-              <div className="mt-5">
-                <label
-                  htmlFor={`feedback-${project.id}`}
-                  className="block text-sm font-semibold text-slate-700"
-                >
-                  Feedback for student
+              <div className="border-t border-slate-100 pt-4">
+                <label htmlFor={`feedback-${project.id}`} className="pv-label">
+                  Feedback for Student
                 </label>
                 <textarea
                   id={`feedback-${project.id}`}
@@ -247,34 +258,46 @@ export default function MyProposalsPage({ navigate }) {
                   }
                   rows={3}
                   maxLength={3000}
-                  placeholder="Write feedback or explain requested changes..."
-                  className="mt-2 w-full rounded-lg border border-slate-300 px-3 py-2 outline-none focus:border-violet-600"
+                  placeholder="Write constructive feedback or explain requested changes..."
+                  className="pv-input"
                 />
               </div>
 
-              <div className="mt-4 flex flex-wrap gap-3">
+              <div className="flex flex-wrap gap-3">
                 <button
+                  type="button"
                   disabled={savingId !== null}
                   onClick={() => reviewProposal(project, 'approved')}
-                  className="rounded-lg bg-green-700 px-4 py-2 font-semibold text-white disabled:opacity-50"
+                  className="pv-btn-sage"
                 >
-                  {savingId === project.id ? 'Saving...' : 'Approve'}
+                  {savingId === project.id ? 'Saving...' : 'Approve Proposal'}
                 </button>
 
                 <button
+                  type="button"
                   disabled={savingId !== null}
                   onClick={() => reviewProposal(project, 'changes_requested')}
-                  className="rounded-lg bg-amber-600 px-4 py-2 font-semibold text-white disabled:opacity-50"
+                  className="pv-btn-sand"
                 >
                   Request Changes
                 </button>
 
                 <button
+                  type="button"
                   disabled={savingId !== null}
                   onClick={() => reviewProposal(project, 'rejected')}
-                  className="rounded-lg bg-red-700 px-4 py-2 font-semibold text-white disabled:opacity-50"
+                  className="pv-btn-muted-rose"
                 >
-                  Reject
+                  Decline Proposal
+                </button>
+
+                <button
+                  type="button"
+                  disabled={savingId !== null}
+                  onClick={() => setProjectToDelete(project)}
+                  className="pv-btn-secondary ml-auto border-rose-200 text-rose-700 hover:bg-rose-50 hover:text-rose-800"
+                >
+                  Delete Project
                 </button>
               </div>
             </article>
@@ -282,12 +305,18 @@ export default function MyProposalsPage({ navigate }) {
         </div>
       )}
 
-      <button
-        onClick={() => navigate('dashboard')}
-        className="mt-6 rounded-lg border bg-white px-4 py-2"
-      >
-        Back to dashboard
+      <DeleteProjectModal
+        project={projectToDelete}
+        onClose={() => setProjectToDelete(null)}
+        onDeleted={(deleted) => {
+          setProposals((current) => current.filter((item) => item.id !== deleted.id));
+          setMessage(`Project "${deleted.title}" was deleted across all dashboards.`);
+        }}
+      />
+
+      <button type="button" onClick={() => navigate('dashboard')} className="pv-btn-secondary">
+        ← Back to Dashboard
       </button>
-    </section>
+    </div>
   );
 }

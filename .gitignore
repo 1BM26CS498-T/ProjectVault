@@ -18,6 +18,7 @@ frontend/src/**/*-backup*
 
 # Local Supabase CLI state
 backend/supabase/.temp/
+backend/uploads/
 
 # Backup files
 *.backup

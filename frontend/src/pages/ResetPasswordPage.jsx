@@ -1,9 +1,12 @@
 import { useState } from 'react';
 import { authClient, isNeonAuthConfigured } from '../lib/neonAuth.js';
+import PageBanner from '../components/PageBanner.jsx';
+import { EyeIcon } from '../components/Icons.jsx';
 
 export default function ResetPasswordPage({ navigate }) {
   const [password, setPassword] = useState('');
   const [confirmPassword, setConfirmPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
@@ -47,38 +50,77 @@ export default function ResetPasswordPage({ navigate }) {
   }
 
   return (
-    <section className="mx-auto max-w-md rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-      <h1 className="text-3xl font-bold text-slate-900">Reset Password</h1>
-      <p className="mt-2 text-slate-600">Choose a password with at least 8 characters.</p>
+    <div className="mx-auto max-w-xl space-y-6">
+      <PageBanner
+        eyebrow="Account Recovery"
+        title="Reset Your Password"
+        subtitle="Choose a strong new password with at least 8 characters to secure your ProjectVault account."
+        image="/images/portal-backdrop.jpg"
+        compact
+      />
 
-      {error && <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>}
-      {message && <p role="status" className="mt-4 rounded-lg bg-green-50 p-3 text-sm text-green-700">{message}</p>}
+      <section className="pv-card p-6 sm:p-8">
+        {error && <p role="alert" className="pv-alert-error mb-4">{error}</p>}
+        {message && <p role="status" className="pv-alert-success mb-4">{message}</p>}
 
-      {!token && !error && (
-        <p role="alert" className="mt-4 rounded-lg bg-peach-50 p-3 text-sm text-peach-800">
-          This link is missing its reset token. Request another password reset email.
-        </p>
-      )}
+        {!token && !error && (
+          <p role="alert" className="pv-alert-warn mb-4">
+            This link is missing its reset token. Request another password reset email.
+          </p>
+        )}
 
-      {token && !message && (
-        <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-          <div>
-            <label htmlFor="reset-new-password" className="mb-1 block text-sm font-medium">New password</label>
-            <input id="reset-new-password" type="password" autoComplete="new-password" minLength={8} required value={password} onChange={event => setPassword(event.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-3" />
-          </div>
-          <div>
-            <label htmlFor="reset-confirm-password" className="mb-1 block text-sm font-medium">Confirm new password</label>
-            <input id="reset-confirm-password" type="password" autoComplete="new-password" minLength={8} required value={confirmPassword} onChange={event => setConfirmPassword(event.target.value)} className="w-full rounded-lg border border-slate-300 px-3 py-3" />
-          </div>
-          <button type="submit" disabled={busy} className="w-full rounded-lg bg-violet-600 px-4 py-3 font-semibold text-white disabled:opacity-60">
-            {busy ? 'Updating password...' : 'Update Password'}
-          </button>
-        </form>
-      )}
+        {token && !message && (
+          <form onSubmit={handleSubmit} className="space-y-4">
+            <div>
+              <label htmlFor="reset-new-password" className="pv-label">New password</label>
+              <div className="relative">
+                <input
+                  id="reset-new-password"
+                  type={showPassword ? 'text' : 'password'}
+                  autoComplete="new-password"
+                  minLength={8}
+                  required
+                  value={password}
+                  onChange={(event) => setPassword(event.target.value)}
+                  className="pv-input pr-11"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100"
+                >
+                  <EyeIcon off={showPassword} className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div>
+              <label htmlFor="reset-confirm-password" className="pv-label">Confirm new password</label>
+              <input
+                id="reset-confirm-password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="new-password"
+                minLength={8}
+                required
+                value={confirmPassword}
+                onChange={(event) => setConfirmPassword(event.target.value)}
+                className="pv-input"
+              />
+            </div>
+            <button type="submit" disabled={busy} className="pv-btn-primary w-full py-3">
+              {busy ? 'Updating password...' : 'Update Password'}
+            </button>
+          </form>
+        )}
 
-      <button onClick={() => navigate('login')} className="mt-5 text-sm font-semibold text-violet-700 underline">
-        Back to login
-      </button>
-    </section>
+        <button
+          type="button"
+          onClick={() => navigate('login')}
+          className="mt-5 text-sm font-semibold text-brand-700 hover:underline"
+        >
+          ← Back to login
+        </button>
+      </section>
+    </div>
   );
 }

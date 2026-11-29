@@ -1,11 +1,31 @@
 import { useEffect, useState } from 'react';
 import { supabase, isApiConfigured } from '../lib/supabase.js';
 import { authClient, isNeonAuthConfigured } from '../lib/neonAuth.js';
+import { useAuth } from '../context/AuthContext.jsx';
+import PageBanner from '../components/PageBanner.jsx';
+import { EyeIcon } from '../components/Icons.jsx';
+
+const dashboardForRole = {
+  student: 'student-dashboard',
+  faculty: 'faculty-dashboard',
+  admin: 'admin-dashboard',
+};
+
+function readInviteToken() {
+  const hashQuery = window.location.hash.split('?')[1] || '';
+  return (
+    new URLSearchParams(hashQuery).get('invite')
+    || new URLSearchParams(window.location.search).get('invite')
+    || ''
+  );
+}
 
 export default function RegisterPage({ navigate }) {
+  const { setUser } = useAuth();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [accountType, setAccountType] = useState('student');
   const [collegeId, setCollegeId] = useState('');
   const [colleges, setColleges] = useState([]);
@@ -14,7 +34,12 @@ export default function RegisterPage({ navigate }) {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [invitation, setInvitation] = useState(null);
-  const inviteToken = new URLSearchParams(window.location.hash.split('?')[1] || '').get('invite');
+  const [inviteLoadError, setInviteLoadError] = useState('');
+  const [showOtpStep, setShowOtpStep] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [otpBusy, setOtpBusy] = useState(false);
+  const [resendBusy, setResendBusy] = useState(false);
+  const inviteToken = readInviteToken();
 
   useEffect(() => {
     let active = true;
@@ -24,7 +49,7 @@ export default function RegisterPage({ navigate }) {
       const { data, error: inviteError } = await supabase.auth.getInvite(inviteToken);
       if (!active) return;
       if (inviteError) {
-        setError(`Could not load faculty invitation: ${inviteError.message}`);
+        setInviteLoadError(`Could not load faculty invitation: ${inviteError.message}`);
         return;
       }
       setInvitation(data);
@@ -61,7 +86,7 @@ export default function RegisterPage({ navigate }) {
     return () => {
       active = false;
     };
-  }, []);
+  }, [inviteToken]);
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -107,9 +132,14 @@ export default function RegisterPage({ navigate }) {
         throw new Error('The API did not accept the account registration. Please try again.');
       }
 
-      setMessage(invitation || accountType === 'faculty'
-        ? 'Check your inbox and spam folder for a verification email. To enter a numeric code, go to Sign in and choose “I have a verification code.” Faculty access stays disabled until an administrator approves your account.'
-        : 'Check your inbox and spam folder for a verification email. To enter a numeric code, go to Sign in and choose “I have a verification code.” After verification, sign in to open your student workspace.');
+      setShowOtpStep(true);
+      setMessage(
+        invitation
+          ? 'Your invitation account was created! Check your email for the verification code and enter it below to activate your Faculty workspace immediately.'
+          : accountType === 'faculty'
+            ? 'Check your inbox and spam folder for a verification code and enter it below. Faculty access activates once an administrator approves your account.'
+            : 'Check your inbox and spam folder for a verification code and enter it below to activate your Student workspace.',
+      );
     } catch (err) {
       setError(err.message || 'Unable to create your account.');
     } finally {
@@ -117,150 +147,370 @@ export default function RegisterPage({ navigate }) {
     }
   }
 
+  async function handleVerifyAndActivate(event) {
+    event.preventDefault();
+    setError('');
+    setMessage('');
+
+    if (!otpCode.trim()) {
+      setError('Enter the verification code sent to your email.');
+      return;
+    }
+
+    setOtpBusy(true);
+    try {
+      const cleanEmail = email.trim().toLowerCase();
+      const verifyResult = await authClient.emailOtp.verifyEmail({
+        email: cleanEmail,
+        otp: otpCode.trim(),
+      });
+      if (verifyResult.error) throw verifyResult.error;
+
+      // Sign in automatically using the password they just entered
+      if (password) {
+        const loginResult = await authClient.signIn.email({
+          email: cleanEmail,
+          password,
+        });
+        if (loginResult.error) throw loginResult.error;
+
+        const { data: profile, error: profileError } = await supabase.auth.getProjectVaultProfile();
+        if (profileError) throw profileError;
+
+        if (profile && ['student', 'faculty', 'admin'].includes(profile.role)) {
+          setUser({
+            ...profile,
+            name: profile.full_name,
+            full_name: profile.full_name,
+            collegeId: profile.college_id,
+            email: profile.email,
+          });
+          navigate(
+            profile.status === 'Pending'
+              ? 'pending-approval'
+              : dashboardForRole[profile.role] || 'landing',
+          );
+          return;
+        }
+      }
+
+      setMessage('Email verified! You can now sign in to open your workspace.');
+      setShowOtpStep(false);
+    } catch (err) {
+      setError(err.message || 'Unable to verify your email code. Check the code and try again.');
+    } finally {
+      setOtpBusy(false);
+    }
+  }
+
+  async function handleResendCode() {
+    setError('');
+    setMessage('');
+    setResendBusy(true);
+    try {
+      const result = await authClient.emailOtp.sendVerificationOtp({
+        email: email.trim().toLowerCase(),
+        type: 'email-verification',
+      });
+      if (result.error) throw result.error;
+      setMessage('A new verification code was sent. Check your inbox and spam folder.');
+    } catch (err) {
+      setError(err.message || 'Unable to resend verification code.');
+    } finally {
+      setResendBusy(false);
+    }
+  }
+
+  const passwordReady = password.length >= 8;
+
   return (
-    <section className="mx-auto max-w-lg rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-      <h1 className="text-3xl font-bold text-slate-900">
-        {invitation ? 'Accept faculty invitation' : 'Create your account'}
-      </h1>
-      <p className="mt-2 text-slate-600">
-        {invitation
-          ? `Create your account to join ${invitation.college_name || 'your college'} as faculty.`
-          : 'Create a student or faculty account using Neon Auth.'}
-      </p>
+    <div className="mx-auto max-w-4xl space-y-6">
+      <PageBanner
+        eyebrow="Academic Onboarding"
+        title={invitation ? 'Accept Faculty Invitation' : 'Create Your ProjectVault Account'}
+        subtitle={
+          invitation
+            ? `Complete your registration to join ${invitation.college_name || 'your college'} as an active faculty member.`
+            : 'Register as a student or faculty member to submit proposals, collaborate, and explore verified projects.'
+        }
+        image="/images/collaboration-studio.jpg"
+        compact
+      />
 
-      {(!isApiConfigured || !isNeonAuthConfigured) && (
-        <p className="mt-4 rounded-lg bg-amber-50 p-3 text-sm text-amber-800">
-          The ProjectVault API is not configured. Check your local environment settings.
-        </p>
-      )}
+      <section className="pv-card p-5 sm:p-8">
+        {(!isApiConfigured || !isNeonAuthConfigured) && (
+          <p className="pv-alert-warn mb-4">
+            The ProjectVault API is not configured. Check your local environment settings.
+          </p>
+        )}
 
-      {error && (
-        <p role="alert" className="mt-4 rounded-lg bg-red-50 p-3 text-sm text-red-700">
-          {error}
-        </p>
-      )}
+        {inviteLoadError && (
+          <div role="alert" className="pv-alert-error mb-4 space-y-2">
+            <p className="font-bold">Invitation Link Issue</p>
+            <p>{inviteLoadError}</p>
+            <p className="text-xs">Ask your ProjectVault administrator to click “Resend Invite” in the Admin Dashboard to generate a fresh link.</p>
+          </div>
+        )}
 
-      {message && (
-        <p role="status" className="mt-4 rounded-lg bg-green-50 p-3 text-sm text-green-800">
-          {message}
-        </p>
-      )}
-
-      <form onSubmit={handleSubmit} className="mt-6 space-y-4">
-        <div>
-          <label htmlFor="register-name" className="mb-1 block text-sm font-medium">
-            Full name
-          </label>
-          <input
-            id="register-name"
-            required
-            maxLength={120}
-            autoComplete="name"
-            value={fullName}
-            onChange={(e) => setFullName(e.target.value)}
-            readOnly={Boolean(invitation)}
-            className="w-full rounded-lg border border-slate-300 px-3 py-3 outline-none focus:border-violet-500"
-            placeholder="Enter your full name"
-          />
-        </div>
-
-        <div>
-          <label htmlFor="register-email" className="mb-1 block text-sm font-medium">
-            College email
-          </label>
-          <input
-            id="register-email"
-            type="email"
-            required
-            autoComplete="email"
-            value={email}
-            onChange={(e) => setEmail(e.target.value)}
-            readOnly={Boolean(invitation)}
-            className="w-full rounded-lg border border-slate-300 px-3 py-3 outline-none focus:border-violet-500"
-            placeholder="you@college.edu"
-          />
-        </div>
-
-        {!invitation && <div>
-          <label htmlFor="register-role" className="mb-1 block text-sm font-medium">
-            Account type
-          </label>
-          <select
-            id="register-role"
-            required
-            value={accountType}
-            onChange={(event) => setAccountType(event.target.value)}
-            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 outline-none focus:border-violet-500"
-          >
-            <option value="student">Student</option>
-            <option value="faculty">Faculty (requires admin approval)</option>
-          </select>
-        </div>}
-
-        {!invitation && <div>
-          <label htmlFor="register-college" className="mb-1 block text-sm font-medium">
-            College
-          </label>
-          <select
-            id="register-college"
-            required
-            value={collegeId}
-            onChange={(e) => setCollegeId(e.target.value)}
-            disabled={loadingColleges || colleges.length === 0}
-            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-3 outline-none focus:border-violet-500 disabled:bg-slate-100"
-          >
-            <option value="">
-              {loadingColleges ? 'Loading colleges...' : 'Select your college'}
-            </option>
-            {colleges.map((college) => (
-              <option key={college.id} value={college.id}>
-                {college.college_name}
-              </option>
-            ))}
-          </select>
-          {!loadingColleges && colleges.length === 0 && (
-            <p className="mt-1 text-sm text-slate-500">
-              No colleges are available yet. Ask an administrator to add your college.
+        {invitation && (
+          <div className="pv-alert-info mb-5">
+            <p className="font-bold">Official Faculty Invitation</p>
+            <p className="mt-1 text-xs leading-5">
+              Invited for <span className="font-semibold">{invitation.college_name || 'your college'}</span> ({invitation.email}). Set a password below to accept and activate your faculty account.
             </p>
-          )}
-        </div>}
+          </div>
+        )}
 
-        <div>
-          <label htmlFor="register-password" className="mb-1 block text-sm font-medium">
-            Password
-          </label>
-          <input
-            id="register-password"
-            type="password"
-            required
-            minLength={8}
-            autoComplete="new-password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            className="w-full rounded-lg border border-slate-300 px-3 py-3 outline-none focus:border-violet-500"
-            placeholder="At least 8 characters"
-          />
-        </div>
+        {error && (
+          <p role="alert" className="pv-alert-error mb-4">
+            {error}
+          </p>
+        )}
 
-        <p className="text-sm text-slate-500">
-          Faculty accounts remain pending until an administrator approves them. Admin accounts can only be initialized through the configured administrator setup.
+        {message && (
+          <p role="status" className="pv-alert-success mb-4">
+            {message}
+          </p>
+        )}
+
+        {showOtpStep ? (
+          <form onSubmit={handleVerifyAndActivate} className="space-y-4">
+            <div>
+              <h2 className="text-lg font-extrabold text-slate-900">Enter Verification Code</h2>
+              <p className="mt-1 text-xs leading-5 text-slate-600">
+                Enter the code sent to <span className="font-bold text-slate-800">{email}</span> to complete activation.
+              </p>
+            </div>
+
+            <div>
+              <label htmlFor="register-otp" className="pv-label">Verification Code</label>
+              <input
+                id="register-otp"
+                type="text"
+                inputMode="numeric"
+                autoComplete="one-time-code"
+                required
+                value={otpCode}
+                onChange={(e) => setOtpCode(e.target.value)}
+                placeholder="Enter numeric verification code"
+                className="pv-input"
+              />
+            </div>
+
+            <div className="flex flex-col gap-3 sm:flex-row">
+              <button
+                type="submit"
+                disabled={otpBusy || resendBusy}
+                className="pv-btn-primary flex-1 py-3"
+              >
+                {otpBusy ? 'Activating account…' : 'Verify & Open Workspace'}
+              </button>
+              <button
+                type="button"
+                onClick={handleResendCode}
+                disabled={otpBusy || resendBusy}
+                className="pv-btn-secondary py-3"
+              >
+                {resendBusy ? 'Sending…' : 'Resend Code'}
+              </button>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => navigate('login')}
+              className="w-full pt-2 text-center text-xs font-bold text-brand-700 hover:underline"
+            >
+              Already verified? Go to Sign In →
+            </button>
+          </form>
+        ) : (
+          <form onSubmit={handleSubmit} className="space-y-5">
+            {!invitation && (
+              <div>
+                <span className="pv-label">Account type</span>
+                <div className="grid gap-3 sm:grid-cols-2">
+                  {[
+                    {
+                      value: 'student',
+                      title: 'Student Account',
+                      desc: 'Propose ideas, check similarity, and submit final reports.',
+                    },
+                    {
+                      value: 'faculty',
+                      title: 'Faculty Guide',
+                      desc: 'Review proposals and verify completed projects (admin approval required).',
+                    },
+                  ].map((option) => {
+                    const selected = accountType === option.value;
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        onClick={() => setAccountType(option.value)}
+                        className={`rounded-2xl border p-4 text-left transition-all ${
+                          selected
+                            ? 'border-brand-400 bg-brand-50/70 shadow-sm'
+                            : 'border-slate-200 bg-slate-50/50 hover:border-slate-300'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between">
+                          <span className="text-sm font-bold text-slate-900">{option.title}</span>
+                          <span
+                            className={`h-4 w-4 rounded-full border-2 ${
+                              selected ? 'border-brand-600 bg-brand-600' : 'border-slate-300 bg-white'
+                            }`}
+                          />
+                        </div>
+                        <p className="mt-1 text-xs leading-5 text-slate-600">{option.desc}</p>
+                      </button>
+                    );
+                  })}
+                </div>
+                <select
+                  id="register-role"
+                  aria-label="Account type"
+                  value={accountType}
+                  onChange={(event) => setAccountType(event.target.value)}
+                  className="sr-only"
+                >
+                  <option value="student">Student</option>
+                  <option value="faculty">Faculty (requires admin approval)</option>
+                </select>
+              </div>
+            )}
+
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div>
+                <label htmlFor="register-name" className="pv-label">
+                  Full name
+                </label>
+                <input
+                  id="register-name"
+                  required
+                  maxLength={120}
+                  autoComplete="name"
+                  value={fullName}
+                  onChange={(e) => setFullName(e.target.value)}
+                  readOnly={Boolean(invitation)}
+                  className="pv-input"
+                  placeholder="Enter your full name"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="register-email" className="pv-label">
+                  College email
+                </label>
+                <input
+                  id="register-email"
+                  type="email"
+                  required
+                  autoComplete="email"
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  readOnly={Boolean(invitation)}
+                  className="pv-input"
+                  placeholder="you@college.edu"
+                />
+              </div>
+            </div>
+
+            {!invitation && (
+              <div>
+                <label htmlFor="register-college" className="pv-label">
+                  College
+                </label>
+                <select
+                  id="register-college"
+                  required
+                  value={collegeId}
+                  onChange={(e) => setCollegeId(e.target.value)}
+                  disabled={loadingColleges || colleges.length === 0}
+                  className="pv-input disabled:bg-slate-100"
+                >
+                  <option value="">
+                    {loadingColleges ? 'Loading colleges...' : 'Select your college'}
+                  </option>
+                  {colleges.map((college) => (
+                    <option key={college.id} value={college.id}>
+                      {college.college_name}
+                    </option>
+                  ))}
+                </select>
+                {!loadingColleges && colleges.length === 0 && (
+                  <p className="mt-1.5 text-xs text-slate-500">
+                    No colleges are available yet. Ask an administrator to add your college.
+                  </p>
+                )}
+              </div>
+            )}
+
+            <div>
+              <label htmlFor="register-password" className="pv-label">
+                Password
+              </label>
+              <div className="relative">
+                <input
+                  id="register-password"
+                  type={showPassword ? 'text' : 'password'}
+                  required
+                  minLength={8}
+                  autoComplete="new-password"
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  className="pv-input pr-11"
+                  placeholder="At least 8 characters"
+                />
+                <button
+                  type="button"
+                  onClick={() => setShowPassword((prev) => !prev)}
+                  aria-label={showPassword ? 'Hide password' : 'Show password'}
+                  className="absolute right-2.5 top-1/2 -translate-y-1/2 rounded-lg p-1.5 text-slate-500 hover:bg-slate-100 hover:text-slate-800"
+                >
+                  <EyeIcon off={showPassword} className="h-4 w-4" />
+                </button>
+              </div>
+              <div className="mt-2 flex items-center gap-2">
+                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-200">
+                  <div
+                    className={`h-full transition-all duration-300 ${
+                      password.length === 0
+                        ? 'w-0'
+                        : password.length < 8
+                          ? 'w-1/2 bg-sand-500'
+                          : 'w-full bg-sage-600'
+                    }`}
+                  />
+                </div>
+                <span className="text-xs font-medium text-slate-500">
+                  {passwordReady ? 'Length requirement met' : 'Min. 8 characters'}
+                </span>
+              </div>
+            </div>
+
+            <p className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 text-xs leading-5 text-slate-600">
+              {invitation
+                ? 'Because an administrator invited you, your faculty workspace activates automatically as soon as you verify your email code.'
+                : 'Self-registered faculty accounts remain pending until an administrator approves them. Admin accounts can only be initialized through the configured administrator setup.'}
+            </p>
+
+            <button
+              type="submit"
+              disabled={busy || Boolean(inviteLoadError) || (!invitation && (loadingColleges || colleges.length === 0)) || !isApiConfigured || !isNeonAuthConfigured}
+              className="pv-btn-primary w-full py-3"
+            >
+              {busy ? 'Creating account...' : invitation ? 'Accept Invitation & Continue' : `Create ${accountType} account`}
+            </button>
+          </form>
+        )}
+
+        <p className="mt-6 border-t border-slate-100 pt-4 text-center text-sm text-slate-600">
+          Already registered?{' '}
+          <button type="button" onClick={() => navigate('login')} className="font-bold text-brand-700 hover:underline">
+            Sign in
+          </button>
         </p>
-
-        <button
-          type="submit"
-          disabled={busy || (!invitation && (loadingColleges || colleges.length === 0)) || !isApiConfigured || !isNeonAuthConfigured}
-          className="w-full rounded-lg bg-vio px-4 py-3 font-semibold text-white disabled:cursor-not-allowed disabled:opacity-60"
-        >
-          {busy ? 'Creating account...' : invitation ? 'Accept invitation' : `Create ${accountType} account`}
-        </button>
-      </form>
-
-      <p className="mt-6 text-center text-sm text-slate-600">
-        Already registered?{' '}
-        <button onClick={() => navigate('login')} className="font-semibold text-violet-700">
-          Sign in
-        </button>
-      </p>
-    </section>
+      </section>
+    </div>
   );
 }

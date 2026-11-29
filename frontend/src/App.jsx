@@ -3,6 +3,7 @@ import { AuthProvider, useAuth } from './context/AuthContext.jsx';
 import Header from './components/Header.jsx';
 import Sidebar from './components/Sidebar.jsx';
 import Footer from './components/Footer.jsx';
+import PageBanner from './components/PageBanner.jsx';
 import LandingPage from './pages/LandingPage.jsx';
 import LoginPage from './pages/LoginPage.jsx';
 import ResetPasswordPage from './pages/ResetPasswordPage.jsx';
@@ -47,8 +48,19 @@ const pageRoles = {
 };
 
 function initialRoute() {
-  const path = window.location.hash.slice(1).split('?')[0].replace(/^\/+/, '');
-  return { page: path || 'landing', params: {} };
+  const hashRaw = window.location.hash.slice(1);
+  const path = hashRaw.split('?')[0].replace(/^\/+/, '');
+  if (path) {
+    return { page: path, params: {} };
+  }
+  const searchParams = new URLSearchParams(window.location.search);
+  if (searchParams.get('invite')) {
+    return { page: 'register', params: {} };
+  }
+  if (searchParams.get('token')) {
+    return { page: 'reset-password', params: {} };
+  }
+  return { page: 'landing', params: {} };
 }
 
 function AppContent() {
@@ -99,10 +111,14 @@ function AppContent() {
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-
   const renderPage = () => {
     if (loading && pageRoles[route.page]) {
-      return <div className="rounded-2xl border border-slate-200 bg-white p-8 text-slate-600">Loading your secure workspace…</div>;
+      return (
+        <div className="pv-card flex items-center gap-3 p-8 text-slate-600">
+          <span className="h-5 w-5 animate-spin rounded-full border-2 border-brand-500 border-t-transparent" />
+          Loading your official workspace…
+        </div>
+      );
     }
     if (!loading && pageRoles[route.page] && !user) {
       return <LoginPage navigate={navigate} intendedRole={route.params.role} />;
@@ -122,24 +138,39 @@ function AppContent() {
         return <RegisterPage navigate={navigate} />;
       case 'pending-approval':
         return (
-          <section className="mx-auto max-w-xl rounded-2xl border border-slate-200 bg-white p-8 shadow-sm">
-            <p className="text-sm font-bold uppercase tracking-wide text-violet-700">Faculty account</p>
-            <h1 className="mt-2 text-3xl font-bold text-slate-900">Waiting for administrator approval</h1>
-            <p className="mt-3 text-slate-600">
-              Your email is verified, but faculty tools remain disabled until a ProjectVault administrator approves your account.
-            </p>
-            <p className="mt-3 text-sm text-slate-500">Signed in as {user?.email}</p>
-            <button
-              type="button"
-              onClick={async () => {
-                await logout();
-                navigate('landing');
-              }}
-              className="mt-6 rounded-lg bg-vio px-4 py-3 font-semibold text-white"
-            >
-              Sign out
-            </button>
-          </section>
+          <div className="mx-auto max-w-2xl space-y-6">
+            <PageBanner
+              eyebrow="Faculty Account"
+              title="Awaiting Administrator Approval"
+              subtitle="Your academic email has been verified. Faculty review and verification tools activate once an administrator confirms your account."
+              image="/images/study-lounge.jpg"
+              compact
+            />
+            <section className="pv-card p-6 sm:p-8">
+              <div className="pv-alert-warn">
+                Signed in as <span className="font-semibold">{user?.email}</span> · Status: <span className="font-semibold">Pending Approval</span>
+              </div>
+              <div className="mt-6 flex flex-wrap gap-3">
+                <button
+                  type="button"
+                  onClick={() => navigate('search-projects')}
+                  className="pv-btn-secondary"
+                >
+                  Browse Public Catalogue
+                </button>
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await logout();
+                    navigate('landing');
+                  }}
+                  className="pv-btn-primary"
+                >
+                  Sign Out
+                </button>
+              </div>
+            </section>
+          </div>
         );
       case 'dashboard':
         return <DashboardPage navigate={navigate} />;
@@ -152,7 +183,7 @@ function AppContent() {
       case 'search-projects':
         return <SearchProjectsPage navigate={navigate} />;
       case 'explore-online-projects':
-        return <ExploreOnlineProjectsPage />;
+        return <ExploreOnlineProjectsPage navigate={navigate} />;
       case 'project-detail':
         return <ProjectDetailPage id={route.params.id} navigate={navigate} />;
       case 'propose':
@@ -181,9 +212,13 @@ function AppContent() {
   };
 
   return (
-    <div className="flex min-h-screen flex-col bg-slate-50 font-sans text-slate-800">
-      <Header navigate={navigate} />
-      <div className={`mx-auto grid w-full max-w-7xl flex-1 items-start gap-6 px-4 py-6 md:px-8 ${user ? 'lg:grid-cols-[250px_minmax(0,1fr)]' : ''}`}>
+    <div className="flex min-h-screen flex-col font-sans text-slate-800">
+      <Header navigate={navigate} currentPage={route.page} />
+      <div
+        className={`mx-auto grid w-full max-w-7xl flex-1 items-start gap-6 px-4 py-6 md:px-8 md:py-8 ${
+          user ? 'lg:grid-cols-[260px_minmax(0,1fr)]' : ''
+        }`}
+      >
         {user && <Sidebar navigate={navigate} currentPage={route.page} />}
         <main className="min-w-0">
           <div key={route.page} className="page-enter">
