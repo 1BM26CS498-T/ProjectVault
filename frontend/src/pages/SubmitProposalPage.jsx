@@ -172,6 +172,8 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
           college_id: user.collegeId,
           title: form.title.trim(),
           description,
+          features: form.features.trim(),
+          domain: form.domain,
           technologies,
           team_name: form.teamName.trim(),
           github_url: form.repo.trim(),

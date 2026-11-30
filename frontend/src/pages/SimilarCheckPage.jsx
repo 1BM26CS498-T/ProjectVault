@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { supabase } from '../lib/supabase.js';
 import PageBanner from '../components/PageBanner.jsx';
 import ProjectCardSkeleton from '../components/ProjectCardSkeleton.jsx';
+import FeatureComparisonPanel from '../components/FeatureComparisonPanel.jsx';
 import { CheckBadgeIcon, FolderIcon, GlobeIcon, ShieldIcon } from '../components/Icons.jsx';
 
 const SCOPE_META = [
@@ -70,6 +71,7 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
 
   const [confirmed, setConfirmed] = useState(false);
   const [results, setResults] = useState([]);
+  const [analysisData, setAnalysisData] = useState(null);
   const [scopes, setScopes] = useState(null);
   const [overallSimilarity, setOverallSimilarity] = useState(0);
   const [submissionBlocked, setSubmissionBlocked] = useState(false);
@@ -121,6 +123,7 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
       const { data, error: simError } = await supabase.proposalSimilarity.check(proposal);
       if (simError) throw simError;
 
+      setAnalysisData(data || null);
       setScopes(data?.scopes || null);
       setOverallSimilarity(data?.overallSimilarity ?? 0);
       setSubmissionBlocked(Boolean(data?.submissionBlocked));
@@ -129,6 +132,7 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
           id: `${match.sourceType}-${match.sourceId || match.sourceUrl || match.sourceTitle}-${index}`,
           title: match.sourceTitle,
           score: match.similarityPercentage,
+          textScore: match.textSimilarityPercentage ?? null,
           sourceType: match.sourceType,
           origin: match.origin,
           source_url: match.sourceUrl,
@@ -137,6 +141,8 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
           language: match.language,
           description: match.description,
           sharedKeywords: match.sharedKeywords || [],
+          codeComparison: match.codeComparison || null,
+          featureComparison: match.featureComparison || null,
         }))
       );
       setSimilarityChecked(true);
@@ -409,10 +415,15 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
                       <h3 className="mt-2 text-base font-extrabold text-slate-900">{project.title}</h3>
                     </div>
 
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       {typeof project.stars === 'number' && (
                         <span className="rounded-full border border-slate-200 bg-white px-2.5 py-1 text-xs font-semibold text-slate-600">
                           ★ {project.stars.toLocaleString()}
+                        </span>
+                      )}
+                      {project.codeComparison?.comparedWithSourceCode && (
+                        <span className="rounded-full border border-sage-200 bg-sage-50 px-2.5 py-1 text-xs font-bold text-sage-800">
+                          GitHub Code: {project.codeComparison.codeSimilarityPercentage}%
                         </span>
                       )}
                       <span className={`rounded-full border px-3 py-1 text-xs font-bold ${tone.pill}`}>
@@ -432,6 +443,31 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
                     <p className="mt-3 line-clamp-3 text-sm leading-6 text-slate-600">
                       {project.description}
                     </p>
+                  )}
+
+                  {project.featureComparison && (
+                    <div className="mt-3 grid gap-2.5 rounded-xl border border-slate-200/80 bg-white p-3.5 text-xs sm:grid-cols-2">
+                      <div>
+                        <p className="font-extrabold text-sage-800">
+                          New Features Here ({project.featureComparison.proposalOnlyFeatures?.length || 0})
+                        </p>
+                        <p className="mt-1 line-clamp-2 text-slate-600">
+                          {project.featureComparison.proposalOnlyFeatures?.length > 0
+                            ? project.featureComparison.proposalOnlyFeatures.map((f) => f.label).join(' · ')
+                            : 'None beyond previous project'}
+                        </p>
+                      </div>
+                      <div>
+                        <p className="font-extrabold text-slate-700">
+                          Previous Project Features ({project.featureComparison.previousFeatures?.length || 0})
+                        </p>
+                        <p className="mt-1 line-clamp-2 text-slate-600">
+                          {project.featureComparison.previousFeatures?.length > 0
+                            ? project.featureComparison.previousFeatures.map((f) => f.label).join(' · ')
+                            : 'No structured features extracted'}
+                        </p>
+                      </div>
+                    </div>
                   )}
 
                   {project.sharedKeywords?.length > 0 && (
@@ -466,6 +502,18 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
           </div>
         )}
       </section>
+
+      {/* Full Side-by-Side GitHub Code & Feature Comparison */}
+      {!checkingSimilarity && !similarityError && similarityChecked && analysisData && (
+        <section className="pv-card p-6">
+          <FeatureComparisonPanel
+            analysis={analysisData}
+            projectTitle={draftProposal.title}
+            onAnalyze={checkProposalSimilarity}
+            analyzing={checkingSimilarity}
+          />
+        </section>
+      )}
 
       {/* Optional Custom Worldwide Reference Library */}
       <section className="pv-card p-6">
@@ -549,9 +597,18 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
       <section className="pv-card border-sand-200 bg-sand-50/70 p-6">
         {submissionBlocked && (
           <div className="pv-alert-error mb-4">
-            <p className="font-bold">Submission Blocked</p>
+            <p className="font-bold">Submission Blocked (&gt;90%)</p>
             <p className="mt-1 text-sm">
-              The highest similarity across the three checks is {overallSimilarity}%, which exceeds the permitted 90% limit. Please refine your proposal before continuing.
+              The highest similarity across the three checks is {overallSimilarity}%, which exceeds the permitted 90% limit. Please refine your proposal and GitHub features before continuing.
+            </p>
+          </div>
+        )}
+
+        {!submissionBlocked && overallSimilarity >= 85 && (
+          <div className="pv-alert-warn mb-4">
+            <p className="font-bold">85%–90% Similarity Warning · Needs Teacher Approval</p>
+            <p className="mt-1 text-sm">
+              Peak similarity is {overallSimilarity}%. Because it is 90% or below, your proposal can proceed to your faculty guide for approval and publication after reviewing the feature differences above.
             </p>
           </div>
         )}

@@ -6,6 +6,8 @@ import PageBanner from '../components/PageBanner.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 import ProjectCardSkeleton from '../components/ProjectCardSkeleton.jsx';
 import DeleteProjectModal, { PROJECTS_CHANGED_EVENT } from '../components/DeleteProjectModal.jsx';
+import SimilaritySummaryLine from '../components/SimilaritySummaryLine.jsx';
+import FeatureComparisonPanel from '../components/FeatureComparisonPanel.jsx';
 import { SearchIcon } from '../components/Icons.jsx';
 
 export default function VerifiedHistoryPage({ navigate }) {
@@ -15,6 +17,10 @@ export default function VerifiedHistoryPage({ navigate }) {
   const [error, setError] = useState('');
   const [search, setSearch] = useState('');
   const [selectedProject, setSelectedProject] = useState(null);
+  const [selectedAnalysis, setSelectedAnalysis] = useState(null);
+  const [loadingAnalysis, setLoadingAnalysis] = useState(false);
+  const [analyzingId, setAnalyzingId] = useState(null);
+  const [similarityByProject, setSimilarityByProject] = useState({});
   const [projectToDelete, setProjectToDelete] = useState(null);
   const [deleteNotice, setDeleteNotice] = useState('');
 
@@ -138,6 +144,14 @@ export default function VerifiedHistoryPage({ navigate }) {
       });
 
       setProjects(combined);
+      if (combined.length > 0 && supabase.proposalSimilarity?.getSummaries) {
+        const { data: summaries } = await supabase.proposalSimilarity.getSummaries(
+          combined.map((p) => p.id),
+        );
+        setSimilarityByProject(summaries || {});
+      } else {
+        setSimilarityByProject({});
+      }
     } catch (err) {
       console.error('Error loading verified history:', err);
       setError(err.message || 'Unable to load verified project history.');
@@ -305,7 +319,16 @@ export default function VerifiedHistoryPage({ navigate }) {
                   <StatusBadge status="verified" />
                   <button
                     type="button"
-                    onClick={() => setSelectedProject(project)}
+                    onClick={async () => {
+                      setSelectedProject(project);
+                      setSelectedAnalysis(null);
+                      if (supabase.proposalSimilarity?.getProjectAnalysis) {
+                        setLoadingAnalysis(true);
+                        const { data: simData } = await supabase.proposalSimilarity.getProjectAnalysis(project.id);
+                        setSelectedAnalysis(simData || null);
+                        setLoadingAnalysis(false);
+                      }
+                    }}
                     className="pv-btn-secondary px-3 py-1.5 text-xs"
                   >
                     View Details
@@ -319,6 +342,35 @@ export default function VerifiedHistoryPage({ navigate }) {
                   </button>
                 </div>
               </div>
+
+              <SimilaritySummaryLine
+                summary={similarityByProject[project.id]}
+                analyzing={analyzingId === project.id}
+                onInspect={async () => {
+                  setSelectedProject(project);
+                  setSelectedAnalysis(null);
+                  if (supabase.proposalSimilarity?.getProjectAnalysis) {
+                    setLoadingAnalysis(true);
+                    const { data: simData } = await supabase.proposalSimilarity.getProjectAnalysis(project.id);
+                    setSelectedAnalysis(simData || null);
+                    setLoadingAnalysis(false);
+                  }
+                }}
+                onAnalyze={async () => {
+                  if (!supabase?.proposalSimilarity?.analyzeProject || analyzingId) return;
+                  setAnalyzingId(project.id);
+                  const { error: simErr } = await supabase.proposalSimilarity.analyzeProject(project.id);
+                  if (simErr) {
+                    setError(simErr.message || 'Unable to run similarity check.');
+                  } else {
+                    const { data: summaries } = await supabase.proposalSimilarity.getSummaries([project.id]);
+                    if (summaries?.[project.id]) {
+                      setSimilarityByProject((prev) => ({ ...prev, [project.id]: summaries[project.id] }));
+                    }
+                  }
+                  setAnalyzingId(null);
+                }}
+              />
 
               {(project.student_name || project.team_members?.length > 0 || project.student_id) && (
                 <div className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 text-xs text-slate-600">
@@ -464,6 +516,34 @@ export default function VerifiedHistoryPage({ navigate }) {
                 </p>
               </div>
             )}
+
+            <div className="border-t border-slate-100 pt-4">
+              {loadingAnalysis ? (
+                <p className="text-xs text-slate-500">Loading GitHub code &amp; feature comparison…</p>
+              ) : (
+                <FeatureComparisonPanel
+                  analysis={selectedAnalysis}
+                  projectTitle={selectedProject.title}
+                  compact
+                  analyzing={analyzingId === selectedProject.id}
+                  onAnalyze={async () => {
+                    if (!supabase?.proposalSimilarity?.analyzeProject || analyzingId) return;
+                    setAnalyzingId(selectedProject.id);
+                    const { data: simData, error: simErr } = await supabase.proposalSimilarity.analyzeProject(selectedProject.id);
+                    if (simErr) {
+                      setError(simErr.message);
+                    } else {
+                      setSelectedAnalysis({ hasCheck: true, ...simData });
+                      const { data: summaries } = await supabase.proposalSimilarity.getSummaries([selectedProject.id]);
+                      if (summaries?.[selectedProject.id]) {
+                        setSimilarityByProject((prev) => ({ ...prev, [selectedProject.id]: summaries[selectedProject.id] }));
+                      }
+                    }
+                    setAnalyzingId(null);
+                  }}
+                />
+              )}
+            </div>
 
             <div className="flex justify-end gap-2 pt-2">
               <button

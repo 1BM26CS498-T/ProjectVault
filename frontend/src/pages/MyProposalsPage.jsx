@@ -5,6 +5,8 @@ import PageBanner from '../components/PageBanner.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 import ProjectCardSkeleton from '../components/ProjectCardSkeleton.jsx';
 import DeleteProjectModal, { PROJECTS_CHANGED_EVENT } from '../components/DeleteProjectModal.jsx';
+import SimilaritySummaryLine from '../components/SimilaritySummaryLine.jsx';
+import FeatureComparisonPanel from '../components/FeatureComparisonPanel.jsx';
 
 export default function MyProposalsPage({ navigate }) {
   const { user } = useAuth();
@@ -15,6 +17,9 @@ export default function MyProposalsPage({ navigate }) {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [projectToDelete, setProjectToDelete] = useState(null);
+  const [similarityByProject, setSimilarityByProject] = useState({});
+  const [expandedAnalysis, setExpandedAnalysis] = useState({});
+  const [analyzingId, setAnalyzingId] = useState(null);
 
   const loadProposals = useCallback(async () => {
     if (!user?.id || user.role !== 'faculty' || !supabase) {
@@ -36,12 +41,54 @@ export default function MyProposalsPage({ navigate }) {
     if (queryError) {
       setError(queryError.message);
       setProposals([]);
+      setSimilarityByProject({});
     } else {
-      setProposals(data || []);
+      const list = data || [];
+      setProposals(list);
+      if (list.length > 0 && supabase.proposalSimilarity?.getSummaries) {
+        const { data: summaries } = await supabase.proposalSimilarity.getSummaries(list.map((p) => p.id));
+        setSimilarityByProject(summaries || {});
+      } else {
+        setSimilarityByProject({});
+      }
     }
 
     setLoading(false);
   }, [user?.id, user?.role]);
+
+  async function toggleFeatureComparison(project) {
+    if (expandedAnalysis[project.id]?.open) {
+      setExpandedAnalysis((prev) => ({ ...prev, [project.id]: { ...prev[project.id], open: false } }));
+      return;
+    }
+    setExpandedAnalysis((prev) => ({ ...prev, [project.id]: { ...(prev[project.id] || {}), open: true, loading: true } }));
+    const { data, error: simErr } = await supabase.proposalSimilarity.getProjectAnalysis(project.id);
+    if (simErr) setError(simErr.message);
+    setExpandedAnalysis((prev) => ({
+      ...prev,
+      [project.id]: { open: true, loading: false, data: data || prev[project.id]?.data || null },
+    }));
+  }
+
+  async function runProposalSimilarityCheck(project) {
+    if (!supabase?.proposalSimilarity?.analyzeProject || analyzingId) return;
+    setAnalyzingId(project.id);
+    setError('');
+    const { data, error: simErr } = await supabase.proposalSimilarity.analyzeProject(project.id);
+    if (simErr) {
+      setError(simErr.message || 'Unable to run similarity check.');
+    } else {
+      setExpandedAnalysis((prev) => ({
+        ...prev,
+        [project.id]: { open: true, loading: false, data: { hasCheck: true, ...data } },
+      }));
+      const { data: summaries } = await supabase.proposalSimilarity.getSummaries([project.id]);
+      if (summaries?.[project.id]) {
+        setSimilarityByProject((prev) => ({ ...prev, [project.id]: summaries[project.id] }));
+      }
+    }
+    setAnalyzingId(null);
+  }
 
   useEffect(() => {
     void loadProposals();
@@ -208,6 +255,29 @@ export default function MyProposalsPage({ navigate }) {
                 </div>
                 <StatusBadge status="pending" />
               </div>
+
+              <SimilaritySummaryLine
+                summary={similarityByProject[project.id]}
+                analyzing={analyzingId === project.id}
+                onInspect={() => toggleFeatureComparison(project)}
+                onAnalyze={() => runProposalSimilarityCheck(project)}
+              />
+
+              {expandedAnalysis[project.id]?.open && (
+                <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4">
+                  {expandedAnalysis[project.id]?.loading ? (
+                    <p className="text-xs text-slate-500">Loading GitHub code &amp; feature comparison…</p>
+                  ) : (
+                    <FeatureComparisonPanel
+                      analysis={expandedAnalysis[project.id]?.data}
+                      projectTitle={project.title}
+                      onAnalyze={() => runProposalSimilarityCheck(project)}
+                      analyzing={analyzingId === project.id}
+                      compact
+                    />
+                  )}
+                </div>
+              )}
 
               <p className="whitespace-pre-wrap text-sm leading-6 text-slate-600">
                 {project.description}

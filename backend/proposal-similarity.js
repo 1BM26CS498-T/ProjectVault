@@ -1,3 +1,11 @@
+import {
+  compareCodebases,
+  compareProjectFeatures,
+  extractSnapshotFromExternalContent,
+  extractStudentKeyFeatures,
+  normalizeGithubRepoUrl,
+} from './github-analyzer.js';
+
 const SHINGLE_SIZE = 5;
 
 const STOP_WORDS = new Set([
@@ -102,7 +110,14 @@ function extractComparableSourceText(source) {
   return { primaryText, fullText: raw };
 }
 
-export function compareProposalAgainstSource(proposal, source) {
+export function classifySimilarityBand(score) {
+  const value = Number(score || 0);
+  if (value > 90) return 'blocked_over_90';
+  if (value >= 85) return 'warning_85_90';
+  return 'clear_under_85';
+}
+
+export function compareProposalAgainstSource(proposal, source, options = {}) {
   const proposalText = [
     proposal.title,
     proposal.description,
@@ -155,17 +170,35 @@ export function compareProposalAgainstSource(proposal, source) {
   );
   const techOverlap = jaccardOverlap(proposalTech, sourceTech);
 
-  // Hybrid score: avoids punishing large GitHub repositories while keeping exact copy detection at 90-100%
+  // Text/proposal hybrid score
   const semanticScore =
     primaryJaccard.score * 0.35 +
     fullContain.score * 0.35 +
     titleScore * 0.2 +
     techOverlap.score * 0.1;
 
-  const combined = Math.max(
-    shingleScore,
-    shingleScore * 0.35 + semanticScore * 0.85,
+  const textSimilarityPercentage = Number(
+    Math.min(100, Math.max(shingleScore, shingleScore * 0.35 + semanticScore * 0.85)).toFixed(2),
   );
+
+  // 5. GitHub source-code comparison (when both repos have code snapshots)
+  const proposalSnapshot = options.proposalRepoSnapshot || null;
+  const sourceSnapshot = options.sourceRepoSnapshot || source.repoSnapshot || null;
+  const rawCodeComp = compareCodebases(proposalSnapshot, sourceSnapshot);
+  const codeComparison = {
+    proposalRepoUrl: normalizeGithubRepoUrl(proposal.github_url) || proposal.github_url || null,
+    previousRepoUrl: normalizeGithubRepoUrl(source.sourceUrl || source.github_url) || source.sourceUrl || null,
+    ...rawCodeComp,
+  };
+
+  let combined = textSimilarityPercentage;
+  if (codeComparison.comparedWithSourceCode && typeof codeComparison.codeSimilarityPercentage === 'number') {
+    const codePct = codeComparison.codeSimilarityPercentage;
+    const blended = textSimilarityPercentage * 0.6 + codePct * 0.4;
+    combined = codePct >= 85
+      ? Math.max(codePct, textSimilarityPercentage, blended)
+      : Math.max(textSimilarityPercentage * 0.85, blended);
+  }
 
   const similarityPercentage = Number(Math.min(100, combined).toFixed(2));
   const sharedKeywords = [
@@ -174,11 +207,23 @@ export function compareProposalAgainstSource(proposal, source) {
       ...primaryJaccard.shared,
       ...fullContain.shared,
       ...techOverlap.shared,
+      ...(codeComparison.sharedCodeTokens || []),
     ]),
-  ].slice(0, 8);
+  ].slice(0, 10);
+
+  // 6. Structured feature comparison (Proposal vs Previous Project)
+  const featureComparison = compareProjectFeatures({
+    proposalProject: proposal,
+    proposalRepoSnapshot: proposalSnapshot,
+    previousProject: source,
+    previousRepoSnapshot: sourceSnapshot,
+  });
 
   return {
     similarityPercentage,
+    textSimilarityPercentage,
+    codeComparison,
+    featureComparison,
     sharedKeywords,
   };
 }
@@ -229,10 +274,19 @@ export function evaluateThreeScopeSimilarity({
   externalReferences = [],
   worldwideGithubProjects = [],
   worldwideWarning = null,
+  proposalRepoSnapshot = null,
+  repoSnapshotsByUrl = {},
 }) {
   const ownRepoPath = normalizeGithubRepoPath(proposal.github_url);
   const insideSources = [];
   const outsideSources = [];
+
+  const lookupSnapshot = (url) => {
+    const normalized = normalizeGithubRepoUrl(url);
+    if (!normalized) return null;
+    if (repoSnapshotsByUrl instanceof Map) return repoSnapshotsByUrl.get(normalized) || null;
+    return repoSnapshotsByUrl[normalized] || repoSnapshotsByUrl[url] || null;
+  };
 
   for (const project of dbProjects) {
     if (excludeProjectId && String(project.id) === String(excludeProjectId)) {
@@ -240,19 +294,26 @@ export function evaluateThreeScopeSimilarity({
     }
 
     const isInside = Number(project.college_id) === Number(studentCollegeId);
+    const repoSnap = lookupSnapshot(project.github_url);
     const entry = {
       sourceType: isInside ? 'inside_college' : 'outside_college',
       sourceId: project.id,
       title: project.title,
-      college: project.college_name || null,
+      description: project.description,
+      features: project.features,
       sourceUrl: project.github_url || null,
+      github_url: project.github_url || null,
+      college: project.college_name || null,
       technologies: project.technologies || [],
+      domain: project.domain || null,
+      repoSnapshot: repoSnap,
       content: [
         project.title,
         project.description,
         project.features,
         ...(Array.isArray(project.technologies) ? project.technologies : [project.technologies]),
         project.domain,
+        repoSnap?.readmeText || '',
       ]
         .filter(Boolean)
         .join(' '),
@@ -268,6 +329,7 @@ export function evaluateThreeScopeSimilarity({
   // Always check every explicitly saved online/GitHub reference
   for (const ref of externalReferences) {
     if (ref.source_url) seenUrls.add(ref.source_url.toLowerCase());
+    const repoSnap = lookupSnapshot(ref.source_url) || extractSnapshotFromExternalContent(ref);
     worldwideSources.push({
       sourceType: 'worldwide',
       origin: ref.source_type === 'github' ? 'GitHub Online Reference' : 'Saved Online Reference',
@@ -278,6 +340,7 @@ export function evaluateThreeScopeSimilarity({
       sourceUrl: ref.source_url || null,
       stars: null,
       language: null,
+      repoSnapshot: repoSnap,
       content: `${ref.title || ''}\n${ref.content_text || ''}`.trim(),
     });
   }
@@ -287,6 +350,7 @@ export function evaluateThreeScopeSimilarity({
     if (ownRepoPath && repoPath === ownRepoPath) continue;
     if (repo.url && seenUrls.has(repo.url.toLowerCase())) continue;
 
+    const repoSnap = lookupSnapshot(repo.url);
     worldwideSources.push({
       sourceType: 'worldwide',
       origin: 'GitHub Worldwide',
@@ -299,12 +363,14 @@ export function evaluateThreeScopeSimilarity({
       language: repo.language || null,
       technologies: [repo.language, ...(repo.topics || [])].filter(Boolean),
       description: repo.description || '',
+      repoSnapshot: repoSnap,
       content: [
         repo.name,
         repo.fullName,
         repo.description,
         repo.language,
         ...(repo.topics || []),
+        repoSnap?.readmeText || '',
       ]
         .filter(Boolean)
         .join(' '),
@@ -312,7 +378,17 @@ export function evaluateThreeScopeSimilarity({
   }
 
   const scoreSource = (source) => {
-    const { similarityPercentage, sharedKeywords } = compareProposalAgainstSource(proposal, source);
+    const {
+      similarityPercentage,
+      textSimilarityPercentage,
+      codeComparison,
+      featureComparison,
+      sharedKeywords,
+    } = compareProposalAgainstSource(proposal, source, {
+      proposalRepoSnapshot,
+      sourceRepoSnapshot: source.repoSnapshot,
+    });
+
     return {
       sourceType: source.sourceType,
       origin: source.origin || null,
@@ -326,6 +402,10 @@ export function evaluateThreeScopeSimilarity({
       description: source.description || '',
       sharedKeywords,
       similarityPercentage,
+      textSimilarityPercentage,
+      codeComparison,
+      featureComparison,
+      reviewBand: classifySimilarityBand(similarityPercentage),
     };
   };
 
@@ -371,11 +451,30 @@ export function evaluateThreeScopeSimilarity({
     (a, b) => b.similarityPercentage - a.similarityPercentage,
   );
   const overallSimilarity = allMatches[0]?.similarityPercentage || 0;
+  const topMatch = allMatches[0] || null;
+  const reviewBand = classifySimilarityBand(overallSimilarity);
+
+  // Extract standalone features of the current proposal even when there are no close matches
+  const ownFeatureSummary = compareProjectFeatures({
+    proposalProject: proposal,
+    proposalRepoSnapshot,
+    previousProject: {},
+    previousRepoSnapshot: null,
+  });
 
   return {
     overallSimilarity,
     submissionBlocked: overallSimilarity > 90,
+    needsTeacherApproval: overallSimilarity >= 85 && overallSimilarity <= 90,
+    reviewBand,
+    topMatch,
+    proposalFeatures: ownFeatureSummary.proposalFeatures,
+    proposalRepoAnalyzed: Boolean(proposalRepoSnapshot?.sampledFilesCount),
+    proposalRepoUrl: normalizeGithubRepoUrl(proposal.github_url) || proposal.github_url || null,
+    proposalRepoFilesCount: proposalRepoSnapshot?.sampledFilesCount || 0,
     scopes,
     matches: allMatches,
   };
 }
+
+export { extractStudentKeyFeatures };

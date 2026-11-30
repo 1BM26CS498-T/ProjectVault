@@ -254,6 +254,37 @@ export const supabase = {
       return { data: null, error };
     }
   },
+  async getSummaries(projectIds = []) {
+    const cleanIds = [...new Set((projectIds || []).filter(Boolean))];
+    if (!cleanIds.length) return { data: {}, error: null };
+    try {
+      const payload = await request(
+        `/projects/similarity-summaries?ids=${encodeURIComponent(cleanIds.join(','))}`
+      );
+      return { data: payload.data || {}, error: null };
+    } catch (error) {
+      return { data: {}, error };
+    }
+  },
+  async getProjectAnalysis(projectId) {
+    try {
+      const payload = await request(`/projects/${encodeURIComponent(projectId)}/similarity`);
+      return { data: payload.data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
+  async analyzeProject(projectId) {
+    try {
+      const payload = await request(`/projects/${encodeURIComponent(projectId)}/analyze-similarity`, {
+        method: 'POST',
+        body: {},
+      });
+      return { data: payload.data, error: null };
+    } catch (error) {
+      return { data: null, error };
+    }
+  },
 },
   from(table) {
     return new TableQuery(table);

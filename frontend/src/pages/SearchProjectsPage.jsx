@@ -5,6 +5,7 @@ import PageBanner from '../components/PageBanner.jsx';
 import ProjectCardSkeleton from '../components/ProjectCardSkeleton.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 import DeleteProjectModal, { PROJECTS_CHANGED_EVENT } from '../components/DeleteProjectModal.jsx';
+import SimilaritySummaryLine from '../components/SimilaritySummaryLine.jsx';
 import { ArrowRightIcon, SearchIcon } from '../components/Icons.jsx';
 
 const projectImages = [
@@ -31,6 +32,7 @@ export default function SearchProjectsPage({ navigate }) {
   const [collegeLookupError, setCollegeLookupError] = useState('');
   const [retry, setRetry] = useState(0);
   const [projectToDelete, setProjectToDelete] = useState(null);
+  const [similarityByProject, setSimilarityByProject] = useState({});
 
   useEffect(() => {
     let active = true;
@@ -80,6 +82,14 @@ export default function SearchProjectsPage({ navigate }) {
             ...project,
             collegeName: collegeNames[String(project.college_id)] || '',
           })));
+          if (projectRows.length > 0 && supabase.proposalSimilarity?.getSummaries) {
+            const { data: summaries } = await supabase.proposalSimilarity.getSummaries(
+              projectRows.map((p) => p.id),
+            );
+            if (active) setSimilarityByProject(summaries || {});
+          } else if (active) {
+            setSimilarityByProject({});
+          }
         }
       } catch (loadError) {
         if (active) {
@@ -358,7 +368,13 @@ export default function SearchProjectsPage({ navigate }) {
                     </div>
                   )}
 
-                  <div className="mt-auto flex flex-wrap items-center gap-3 border-t border-slate-100 pt-4">
+                  <div className="mt-auto space-y-3 border-t border-slate-100 pt-3">
+                    <SimilaritySummaryLine
+                      summary={similarityByProject[project.id]}
+                      onInspect={() => navigate('project-detail', { id: project.id })}
+                    />
+
+                    <div className="flex flex-wrap items-center gap-3 pt-1">
                     <button
                       type="button"
                       onClick={() => navigate('project-detail', { id: project.id })}
@@ -399,6 +415,7 @@ export default function SearchProjectsPage({ navigate }) {
                           Delete
                         </button>
                       )}
+                    </div>
                   </div>
                 </div>
               </article>

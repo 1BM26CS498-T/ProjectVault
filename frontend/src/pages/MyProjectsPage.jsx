@@ -12,6 +12,7 @@ import StatusBadge from '../components/StatusBadge.jsx';
 import WorkflowStepper from '../components/WorkflowStepper.jsx';
 import ProjectCardSkeleton from '../components/ProjectCardSkeleton.jsx';
 import DeleteProjectModal, { PROJECTS_CHANGED_EVENT } from '../components/DeleteProjectModal.jsx';
+import SimilaritySummaryLine from '../components/SimilaritySummaryLine.jsx';
 import { ArrowRightIcon } from '../components/Icons.jsx';
 
 export default function MyProjectsPage({ navigate }) {
@@ -27,6 +28,8 @@ export default function MyProjectsPage({ navigate }) {
   const [uploadError, setUploadError] = useState('');
   const [uploadMessage, setUploadMessage] = useState('');
   const [projectToDelete, setProjectToDelete] = useState(null);
+  const [similarityByProject, setSimilarityByProject] = useState({});
+  const [analyzingProjectId, setAnalyzingProjectId] = useState(null);
 
   const loadProjects = useCallback(async () => {
     if (!user?.id) {
@@ -56,6 +59,15 @@ export default function MyProjectsPage({ navigate }) {
 
       const projectList = data || [];
       setProjects(projectList);
+
+      if (projectList.length > 0 && supabase.proposalSimilarity?.getSummaries) {
+        const { data: summaries } = await supabase.proposalSimilarity.getSummaries(
+          projectList.map((p) => p.id),
+        );
+        setSimilarityByProject(summaries || {});
+      } else {
+        setSimilarityByProject({});
+      }
 
       const verifiedIds = projectList
         .filter((p) => (p.status || '').toLowerCase() === 'verified')
@@ -175,14 +187,16 @@ export default function MyProjectsPage({ navigate }) {
       });
       uploadedPaths = uploads.uploadedPaths;
 
+      let finalSubmissionData = null;
       try {
-        const { error: submitError } = await supabase.rpc('submit_project_final', {
+        const { data: rpcData, error: submitError } = await supabase.rpc('submit_project_final', {
           p_project_id: project.id,
           p_demo_url: form.demoUrl.trim(),
           p_report_path: uploads.reportPath,
           p_demo_video_path: uploads.videoPath,
         });
         if (submitError) throw submitError;
+        finalSubmissionData = rpcData;
       } catch (updateError) {
         try {
           await removeSubmissionFiles(uploadedPaths);
@@ -203,7 +217,19 @@ export default function MyProjectsPage({ navigate }) {
           }
         : item));
       setUploadForms((previous) => ({ ...previous, [project.id]: {} }));
-      setUploadMessage('Final report and demo submitted for faculty verification.');
+
+      if (supabase.proposalSimilarity?.getSummaries) {
+        const { data: updatedSummaries } = await supabase.proposalSimilarity.getSummaries([project.id]);
+        if (updatedSummaries?.[project.id]) {
+          setSimilarityByProject((prev) => ({ ...prev, [project.id]: updatedSummaries[project.id] }));
+        }
+      }
+
+      const simPct = finalSubmissionData?.overallSimilarity ?? 0;
+      const teacherNote = finalSubmissionData?.needsTeacherApproval
+        ? ` Combined similarity is ${simPct}% (85–90% range) — sent for teacher approval & publication.`
+        : ` Combined report & GitHub code similarity: ${simPct}%.`;
+      setUploadMessage(`Final report and demo submitted for faculty verification.${teacherNote}`);
     } catch (submitError) {
       setUploadError(submitError.message || 'Could not submit the final project files.');
     } finally {
@@ -330,6 +356,26 @@ export default function MyProjectsPage({ navigate }) {
 
                   <StatusBadge status={project.status} />
                 </div>
+
+                <SimilaritySummaryLine
+                  summary={similarityByProject[project.id]}
+                  analyzing={analyzingProjectId === project.id}
+                  onInspect={() => navigate('project-detail', { id: project.id })}
+                  onAnalyze={async () => {
+                    if (!supabase?.proposalSimilarity?.analyzeProject || analyzingProjectId) return;
+                    setAnalyzingProjectId(project.id);
+                    const { error: simErr } = await supabase.proposalSimilarity.analyzeProject(project.id);
+                    if (simErr) {
+                      setUploadError(simErr.message || 'Unable to run similarity check.');
+                    } else {
+                      const { data: summaries } = await supabase.proposalSimilarity.getSummaries([project.id]);
+                      if (summaries?.[project.id]) {
+                        setSimilarityByProject((prev) => ({ ...prev, [project.id]: summaries[project.id] }));
+                      }
+                    }
+                    setAnalyzingProjectId(null);
+                  }}
+                />
 
                 <WorkflowStepper status={project.status} />
 

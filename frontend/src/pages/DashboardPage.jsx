@@ -4,6 +4,7 @@ import { supabase } from '../lib/supabase.js';
 import PageBanner from '../components/PageBanner.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 import DeleteProjectModal, { PROJECTS_CHANGED_EVENT } from '../components/DeleteProjectModal.jsx';
+import SimilaritySummaryLine from '../components/SimilaritySummaryLine.jsx';
 import {
   ArrowRightIcon,
   CheckBadgeIcon,
@@ -26,6 +27,8 @@ export default function DashboardPage({ navigate }) {
   const [projectSearch, setProjectSearch] = useState('');
   const [projectToDelete, setProjectToDelete] = useState(null);
   const [deleteNotice, setDeleteNotice] = useState('');
+  const [similarityByProject, setSimilarityByProject] = useState({});
+  const [analyzingProjectId, setAnalyzingProjectId] = useState(null);
   const [inboxMessages, setInboxMessages] = useState([]);
   const [unreadMessages, setUnreadMessages] = useState(0);
   const [inboxLoading, setInboxLoading] = useState(false);
@@ -70,7 +73,14 @@ export default function DashboardPage({ navigate }) {
 
       const { data, error } = await query;
       if (error) throw error;
-      setProjects(data || []);
+      const list = data || [];
+      setProjects(list);
+      if (list.length > 0 && supabase.proposalSimilarity?.getSummaries) {
+        const { data: summaries } = await supabase.proposalSimilarity.getSummaries(list.map((p) => p.id));
+        setSimilarityByProject(summaries || {});
+      } else {
+        setSimilarityByProject({});
+      }
     } catch (err) {
       setProjectsError(err.message || 'Unable to load dashboard projects.');
       setProjects([]);
@@ -350,41 +360,62 @@ export default function DashboardPage({ navigate }) {
               {filteredProjects.map((project) => (
                 <div
                   key={project.id}
-                  className="flex flex-wrap items-center justify-between gap-3 py-3.5"
+                  className="space-y-2 py-3.5"
                 >
-                  <div className="min-w-0 flex-1">
-                    <button
-                      type="button"
-                      onClick={() => navigate('project-detail', { id: project.id })}
-                      className="block truncate text-left text-sm font-bold text-slate-900 hover:text-brand-700 hover:underline"
-                    >
-                      {project.title}
-                    </button>
-                    <p className="mt-0.5 text-xs text-slate-500">
-                      {project.team_name ? `Team: ${project.team_name} · ` : ''}
-                      {project.created_at
-                        ? `Created ${new Date(project.created_at).toLocaleDateString()}`
-                        : ''}
-                    </p>
-                  </div>
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <button
+                        type="button"
+                        onClick={() => navigate('project-detail', { id: project.id })}
+                        className="block truncate text-left text-sm font-bold text-slate-900 hover:text-brand-700 hover:underline"
+                      >
+                        {project.title}
+                      </button>
+                      <p className="mt-0.5 text-xs text-slate-500">
+                        {project.team_name ? `Team: ${project.team_name} · ` : ''}
+                        {project.created_at
+                          ? `Created ${new Date(project.created_at).toLocaleDateString()}`
+                          : ''}
+                      </p>
+                    </div>
 
-                  <div className="flex flex-wrap items-center gap-2">
-                    <StatusBadge status={project.status || 'pending'} />
-                    <button
-                      type="button"
-                      onClick={() => navigate('project-detail', { id: project.id })}
-                      className="pv-btn-secondary px-3 py-1.5 text-xs"
-                    >
-                      View
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setProjectToDelete(project)}
-                      className="pv-btn-muted-rose px-3 py-1.5 text-xs"
-                    >
-                      Delete
-                    </button>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <StatusBadge status={project.status || 'pending'} />
+                      <button
+                        type="button"
+                        onClick={() => navigate('project-detail', { id: project.id })}
+                        className="pv-btn-secondary px-3 py-1.5 text-xs"
+                      >
+                        View
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setProjectToDelete(project)}
+                        className="pv-btn-muted-rose px-3 py-1.5 text-xs"
+                      >
+                        Delete
+                      </button>
+                    </div>
                   </div>
+                  <SimilaritySummaryLine
+                    summary={similarityByProject[project.id]}
+                    analyzing={analyzingProjectId === project.id}
+                    onInspect={() => navigate('project-detail', { id: project.id })}
+                    onAnalyze={async () => {
+                      if (!supabase?.proposalSimilarity?.analyzeProject || analyzingProjectId) return;
+                      setAnalyzingProjectId(project.id);
+                      const { error: simErr } = await supabase.proposalSimilarity.analyzeProject(project.id);
+                      if (simErr) {
+                        setProjectsError(simErr.message || 'Unable to check similarity.');
+                      } else {
+                        const { data: summaries } = await supabase.proposalSimilarity.getSummaries([project.id]);
+                        if (summaries?.[project.id]) {
+                          setSimilarityByProject((prev) => ({ ...prev, [project.id]: summaries[project.id] }));
+                        }
+                      }
+                      setAnalyzingProjectId(null);
+                    }}
+                  />
                 </div>
               ))}
             </div>

@@ -7,6 +7,7 @@ import StatusBadge from '../components/StatusBadge.jsx';
 import WorkflowStepper from '../components/WorkflowStepper.jsx';
 import ProjectCardSkeleton from '../components/ProjectCardSkeleton.jsx';
 import DeleteProjectModal from '../components/DeleteProjectModal.jsx';
+import FeatureComparisonPanel from '../components/FeatureComparisonPanel.jsx';
 
 export default function ProjectDetailPage({ id, navigate }) {
   const { user } = useAuth();
@@ -18,6 +19,9 @@ export default function ProjectDetailPage({ id, navigate }) {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [projectToDelete, setProjectToDelete] = useState(null);
+  const [similarityAnalysis, setSimilarityAnalysis] = useState(null);
+  const [analyzingSimilarity, setAnalyzingSimilarity] = useState(false);
+  const [similarityError, setSimilarityError] = useState('');
 
   useEffect(() => {
     let active = true;
@@ -46,7 +50,7 @@ export default function ProjectDetailPage({ id, navigate }) {
         const { data: projectData, error: projectError } = await supabase
           .from('projects')
           .select(
-            'id, title, description, technologies, github_url, demo_url, team_name, report_path, demo_video_path, student_id, faculty_guide_id, status, faculty_feedback, created_at, updated_at'
+            'id, title, description, features, domain, technologies, github_url, demo_url, team_name, report_path, demo_video_path, student_id, faculty_guide_id, status, faculty_feedback, created_at, updated_at'
           )
           .eq('id', id)
           .maybeSingle();
@@ -58,6 +62,13 @@ export default function ProjectDetailPage({ id, navigate }) {
 
         if (!active) return;
         setProject(projectData);
+
+        if (supabase.proposalSimilarity?.getProjectAnalysis) {
+          const { data: simData } = await supabase.proposalSimilarity.getProjectAnalysis(id);
+          if (active && simData) {
+            setSimilarityAnalysis(simData);
+          }
+        }
 
         const isVerified = (projectData.status || '').toLowerCase() === 'verified';
         const canViewPrivateFiles = user?.role === 'admin'
@@ -185,6 +196,29 @@ export default function ProjectDetailPage({ id, navigate }) {
       .split(',')
       .map((t) => t.trim())
       .filter(Boolean);
+  }
+
+  const canAnalyzeProject = Boolean(
+    project &&
+      user &&
+      (user.role === 'admin' ||
+        (user.role === 'student' && project.student_id === user.id) ||
+        (user.role === 'faculty' && project.faculty_guide_id === user.id)),
+  );
+
+  async function handleRunSimilarityAnalysis() {
+    if (!project?.id || analyzingSimilarity || !supabase?.proposalSimilarity?.analyzeProject) return;
+    setAnalyzingSimilarity(true);
+    setSimilarityError('');
+    try {
+      const { data, error: simErr } = await supabase.proposalSimilarity.analyzeProject(project.id);
+      if (simErr) throw simErr;
+      setSimilarityAnalysis({ hasCheck: true, ...data });
+    } catch (err) {
+      setSimilarityError(err.message || 'Unable to analyze GitHub code & features.');
+    } finally {
+      setAnalyzingSimilarity(false);
+    }
   }
 
   const backTarget = user?.role === 'student' ? 'my-projects' : 'search-projects';
@@ -398,6 +432,20 @@ export default function ProjectDetailPage({ id, navigate }) {
                 </p>
               </div>
             )}
+          </section>
+
+          <section className="pv-card p-6 sm:p-8">
+            {similarityError && (
+              <p role="alert" className="pv-alert-error mb-4">
+                {similarityError}
+              </p>
+            )}
+            <FeatureComparisonPanel
+              analysis={similarityAnalysis}
+              projectTitle={project.title}
+              onAnalyze={canAnalyzeProject ? handleRunSimilarityAnalysis : null}
+              analyzing={analyzingSimilarity}
+            />
           </section>
         </div>
       )}

@@ -5,6 +5,8 @@ import PageBanner from '../components/PageBanner.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 import Modal from '../components/Modal.jsx';
 import DeleteProjectModal, { PROJECTS_CHANGED_EVENT } from '../components/DeleteProjectModal.jsx';
+import SimilaritySummaryLine from '../components/SimilaritySummaryLine.jsx';
+import FeatureComparisonPanel from '../components/FeatureComparisonPanel.jsx';
 import { SearchIcon } from '../components/Icons.jsx';
 
 const emptyStats = {
@@ -61,6 +63,11 @@ export default function AdminPage({ navigate }) {
   const [profileActionId, setProfileActionId] = useState(null);
   const [projectActionId, setProjectActionId] = useState(null);
   const [projectToDelete, setProjectToDelete] = useState(null);
+  const [similarityByProject, setSimilarityByProject] = useState({});
+  const [analyzingProjectId, setAnalyzingProjectId] = useState(null);
+  const [inspectingProject, setInspectingProject] = useState(null);
+  const [inspectAnalysis, setInspectAnalysis] = useState(null);
+  const [loadingInspect, setLoadingInspect] = useState(false);
   const [search, setSearch] = useState('');
   const [selectedCollegeId, setSelectedCollegeId] = useState('all');
   const [directoryRole, setDirectoryRole] = useState('student');
@@ -137,8 +144,18 @@ export default function AdminPage({ navigate }) {
 
       setColleges(collegesResult.data || []);
       setProfiles(profilesResult.data || []);
-      setRecentProjects(projectsResult.data || []);
+      const projectRows = projectsResult.data || [];
+      setRecentProjects(projectRows);
       setPendingFaqs(pendingFaqsResult.data || []);
+
+      if (projectRows.length > 0 && supabase.proposalSimilarity?.getSummaries) {
+        const { data: summaries } = await supabase.proposalSimilarity.getSummaries(
+          projectRows.map((p) => p.id),
+        );
+        setSimilarityByProject(summaries || {});
+      } else {
+        setSimilarityByProject({});
+      }
       setStats({
         colleges: collegesResult.error ? null : collegesResult.data?.length ?? 0,
         users: usersCountResult.error ? null : usersCountResult.count ?? 0,
@@ -531,6 +548,36 @@ export default function AdminPage({ navigate }) {
     }
   }
 
+  async function handleOpenAdminSimilarity(project) {
+    setInspectingProject(project);
+    setInspectAnalysis(null);
+    if (!supabase?.proposalSimilarity?.getProjectAnalysis) return;
+    setLoadingInspect(true);
+    const { data, error: simErr } = await supabase.proposalSimilarity.getProjectAnalysis(project.id);
+    if (simErr) setError(simErr.message || 'Could not load similarity analysis.');
+    setInspectAnalysis(data || null);
+    setLoadingInspect(false);
+  }
+
+  async function handleRunAdminSimilarity(project) {
+    if (!supabase?.proposalSimilarity?.analyzeProject || analyzingProjectId) return;
+    setAnalyzingProjectId(project.id);
+    setError('');
+    const { data, error: simErr } = await supabase.proposalSimilarity.analyzeProject(project.id);
+    if (simErr) {
+      setError(simErr.message || 'Unable to run similarity check.');
+    } else {
+      if (inspectingProject?.id === project.id) {
+        setInspectAnalysis({ hasCheck: true, ...data });
+      }
+      const { data: summaries } = await supabase.proposalSimilarity.getSummaries([project.id]);
+      if (summaries?.[project.id]) {
+        setSimilarityByProject((prev) => ({ ...prev, [project.id]: summaries[project.id] }));
+      }
+    }
+    setAnalyzingProjectId(null);
+  }
+
   async function copyInviteUrl(url) {
     try {
       await navigator.clipboard.writeText(url);
@@ -684,9 +731,9 @@ export default function AdminPage({ navigate }) {
             ) : recentProjects.length === 0 ? (
               <p className="mt-5 rounded-xl bg-slate-50 p-4 text-sm text-slate-600">No recent projects to show.</p>
             ) : (
-              <div className="mt-4 max-h-[30rem] divide-y divide-slate-100 overflow-y-auto pr-1">
+              <div className="mt-4 max-h-[34rem] divide-y divide-slate-100 overflow-y-auto pr-1">
                 {recentProjects.map((project) => (
-                  <div key={project.id} className="py-3.5">
+                  <div key={project.id} className="space-y-2 py-3.5">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <button
                         type="button"
@@ -709,6 +756,12 @@ export default function AdminPage({ navigate }) {
                         </button>
                       </div>
                     </div>
+                    <SimilaritySummaryLine
+                      summary={similarityByProject[project.id]}
+                      analyzing={analyzingProjectId === project.id}
+                      onInspect={() => handleOpenAdminSimilarity(project)}
+                      onAnalyze={() => handleRunAdminSimilarity(project)}
+                    />
                     {project.status === 'pending' && (
                       <div className="mt-2.5 flex gap-2">
                         <button
@@ -1380,6 +1433,53 @@ export default function AdminPage({ navigate }) {
           void loadDashboard();
         }}
       />
+
+      <Modal
+        open={Boolean(inspectingProject)}
+        title={inspectingProject ? `Similarity & Features · ${inspectingProject.title}` : 'Similarity & Features'}
+        onClose={() => {
+          setInspectingProject(null);
+          setInspectAnalysis(null);
+        }}
+      >
+        {inspectingProject && (
+          <div className="space-y-4">
+            {loadingInspect ? (
+              <p className="text-sm text-slate-500">Loading GitHub source code &amp; feature comparison…</p>
+            ) : (
+              <FeatureComparisonPanel
+                analysis={inspectAnalysis}
+                projectTitle={inspectingProject.title}
+                onAnalyze={() => handleRunAdminSimilarity(inspectingProject)}
+                analyzing={analyzingProjectId === inspectingProject.id}
+              />
+            )}
+            <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                onClick={() => {
+                  const target = inspectingProject;
+                  setInspectingProject(null);
+                  navigate('project-detail', { id: target.id });
+                }}
+                className="pv-btn-secondary text-xs"
+              >
+                Open Full Project Details →
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setInspectingProject(null);
+                  setInspectAnalysis(null);
+                }}
+                className="pv-btn-primary text-xs"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
 
       <Modal
         open={Boolean(mailRecipient)}

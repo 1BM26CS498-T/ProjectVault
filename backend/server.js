@@ -27,8 +27,13 @@ import { extractReportText } from './report-extractor.js';
 import { compareReportAgainstSources } from './report-similarity.js';
 import {
   buildGithubSearchQuery,
-  evaluateThreeScopeSimilarity,
 } from './proposal-similarity.js';
+import {
+  getProjectSimilarityDetails,
+  getSimilaritySummaries,
+  runFinalSubmissionSimilarity,
+  runProposalAndGithubSimilarity,
+} from './similarity-service.js';
 
 const app = express();
 const port = Number(process.env.PORT || 4000);
@@ -331,61 +336,7 @@ async function loadSimilaritySources(client, currentProjectId, ownerId) {
 }
 
 
-async function saveSimilarityCheck(
-  client,
-  projectId,
-  reportPath,
-  result,
-) {
-  const checkResult = await client.query(
-    `INSERT INTO project_similarity_checks (
-       project_id,
-       report_storage_key,
-       overall_similarity,
-       status,
-       submission_blocked,
-       checked_at
-     )
-     VALUES ($1, $2, $3, 'completed', $4, NOW())
-     RETURNING id`,
-    [
-      projectId,
-      reportPath,
-      result.overallSimilarity,
-      result.submissionBlocked,
-    ],
-  );
-
-  const checkId = checkResult.rows[0].id;
-
-  for (const match of result.matches) {
-    await client.query(
-      `INSERT INTO project_similarity_matches (
-         check_id,
-         source_type,
-         source_project_id,
-         external_reference_id,
-         source_title,
-         source_url,
-         similarity_percentage,
-         matched_excerpt
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8)`,
-      [
-        checkId,
-        match.sourceType,
-        match.sourceType === 'college_project' ? match.sourceId : null,
-        match.sourceType === 'online_reference' ? match.sourceId : null,
-        match.sourceTitle,
-        match.sourceUrl,
-        match.similarityPercentage,
-        match.matchedExcerpt,
-      ],
-    );
-  }
-
-  return checkId;
-}
+// Similarity check persistence handled by ./similarity-service.js
 
 
 function validateWebUrl(value, label) {
@@ -1311,7 +1262,7 @@ app.post('/api/data', authOptional, loadAuthenticatedProfile, asyncRoute(async (
     if (table === 'projects') {
       for (const row of bodyRows) {
         const allowedFields = new Set([
-          'id', 'college_id', 'title', 'description', 'technologies', 'team_name',
+          'id', 'college_id', 'title', 'description', 'features', 'domain', 'technologies', 'team_name',
           'github_url', 'demo_url', 'student_id', 'faculty_guide_id', 'status',
           'faculty_feedback',
         ]);
@@ -1582,44 +1533,24 @@ app.post(
         ? projectId
         : null;
 
-    const [projectsResult, externalResult, worldwideResult] = await Promise.all([
-      pool.query(
-        `SELECT
-           p.id,
-           p.title,
-           p.description,
-           p.features,
-           p.technologies,
-           p.domain,
-           p.college_id,
-           p.github_url,
-           c.college_name
-         FROM projects p
-         LEFT JOIN colleges c ON c.id = p.college_id
-         WHERE LOWER(TRIM(p.status)) <> 'rejected'
-           AND ($1::uuid IS NULL OR p.id <> $1::uuid)
-         ORDER BY p.updated_at DESC
-         LIMIT 500`,
-        [validProjectId],
-      ),
-      pool.query(
-        `SELECT id, title, source_type, source_url, content_text
-           FROM external_project_references
-          WHERE owner_id = $1
-          ORDER BY created_at DESC`,
-        [req.user.id],
-      ),
-      fetchWorldwideGithubMatches(proposal),
-    ]);
+    let canPersistProject = false;
+    if (validProjectId) {
+      const owned = await pool.query(
+        'SELECT 1 FROM projects WHERE id = $1 AND student_id = $2',
+        [validProjectId, req.user.id],
+      );
+      canPersistProject = owned.rowCount > 0;
+    }
 
-    const result = evaluateThreeScopeSimilarity({
+    const { result } = await runProposalAndGithubSimilarity({
+      pool,
       proposal,
       studentCollegeId: req.user.college_id,
+      referenceOwnerId: req.user.id,
       excludeProjectId: validProjectId,
-      dbProjects: projectsResult.rows,
-      externalReferences: externalResult.rows,
-      worldwideGithubProjects: worldwideResult.repositories,
-      worldwideWarning: worldwideResult.warning,
+      fetchWorldwideGithubMatches,
+      persist: canPersistProject,
+      checkKind: 'proposal',
     });
 
     res.json({
@@ -1628,6 +1559,74 @@ app.post(
     });
   }),
 );
+
+app.get('/api/projects/similarity-summaries', authOptional, loadAuthenticatedProfile, asyncRoute(async (req, res) => {
+  const rawIds = String(req.query.ids || '')
+    .split(',')
+    .map((id) => id.trim())
+    .filter(Boolean);
+  const summaries = await getSimilaritySummaries({
+    pool,
+    projectIds: rawIds,
+    user: req.user,
+  });
+  res.json({ data: summaries, error: null });
+}));
+
+app.get('/api/projects/:projectId/similarity', authOptional, loadAuthenticatedProfile, asyncRoute(async (req, res) => {
+  const projectId = String(req.params.projectId || '').trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(projectId)) {
+    throw httpError(400, 'Invalid project id.');
+  }
+  const details = await getProjectSimilarityDetails({
+    pool,
+    projectId,
+    user: req.user,
+  });
+  if (!details) {
+    throw httpError(404, 'Project not found.');
+  }
+  res.json({ data: details, error: null });
+}));
+
+app.post('/api/projects/:projectId/analyze-similarity', authOptional, loadAuthenticatedProfile, requireAuth, asyncRoute(async (req, res) => {
+  const projectId = String(req.params.projectId || '').trim();
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(projectId)) {
+    throw httpError(400, 'Invalid project id.');
+  }
+
+  const { rows } = await pool.query(
+    `SELECT id, title, description, features, technologies, domain, github_url,
+            report_path, college_id, student_id, faculty_guide_id, status
+       FROM projects
+      WHERE id = $1`,
+    [projectId],
+  );
+  const project = rows[0];
+  if (!project) {
+    throw httpError(404, 'Project not found.');
+  }
+
+  const isAllowed = req.user.role === 'admin'
+    || project.student_id === req.user.id
+    || project.faculty_guide_id === req.user.id;
+  if (!isAllowed) {
+    throw httpError(403, 'Only the project student, assigned faculty guide, or an administrator can run full similarity analysis.');
+  }
+
+  const { result } = await runProposalAndGithubSimilarity({
+    pool,
+    proposal: project,
+    studentCollegeId: project.college_id,
+    referenceOwnerId: project.student_id,
+    excludeProjectId: project.id,
+    fetchWorldwideGithubMatches,
+    persist: true,
+    checkKind: project.report_path ? 'final' : 'proposal',
+  });
+
+  res.json({ data: result, error: null });
+}));
 
 
 app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile, requireAuth, requireRole('student'), asyncRoute(async (req, res) => {
@@ -1720,44 +1719,39 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
       reportFile.content_type,
     );
 
-    // Retrieve reports from all colleges and shared online references.
-    const sources = await loadSimilaritySources(
+    const similarityResult = await runFinalSubmissionSimilarity({
       client,
+      pool,
       projectId,
-      req.user.id,
-    );
-
-    // Calculate similarity.
-    const similarityResult = compareReportAgainstSources(
+      ownerId: req.user.id,
+      reportPath,
       submittedText,
-      sources,
-    );
+      loadSimilaritySources,
+      compareReportAgainstSources,
+      fetchWorldwideGithubMatches,
+    });
+
+    const similarityCheckId = similarityResult.checkId;
     console.log('SIMILARITY CHECK:', {
       percentage: similarityResult.overallSimilarity,
+      reportSimilarity: similarityResult.reportSimilarity,
+      codeSimilarity: similarityResult.codeSimilarity,
       blocked: similarityResult.submissionBlocked,
     });
 
-    // Save the similarity check and matching evidence.
-    const similarityCheckId = await saveSimilarityCheck(
-      client,
-      projectId,
-      reportPath,
-      similarityResult,
-    );
-
-    // Commit the similarity result even when submission is blocked.
+    // Commit the similarity result even when submission is blocked (>90%).
     if (similarityResult.submissionBlocked) {
       await client.query('COMMIT');
       transactionOpen = false;
 
       throw httpError(
         409,
-        `Final submission blocked. Report similarity is ${similarityResult.overallSimilarity}%, which exceeds the 90% limit. Review the matching sources.`,
+        `Final submission blocked. Combined report & GitHub code similarity is ${similarityResult.overallSimilarity}% (matched "${similarityResult.topMatch?.sourceTitle || 'existing project'}"), which exceeds the 90% limit. Review the feature comparison and refine your submission.`,
         'similarity_threshold_exceeded',
       );
     }
 
-    // Only submit when similarity is 90% or lower.
+    // Only submit when similarity is 90% or lower (85%-90% proceeds for teacher approval & publication).
     await client.query(
       `UPDATE projects
           SET demo_url = $1,
@@ -1781,7 +1775,13 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
       data: {
         similarityCheckId,
         overallSimilarity: similarityResult.overallSimilarity,
+        reportSimilarity: similarityResult.reportSimilarity,
+        codeSimilarity: similarityResult.codeSimilarity,
+        reviewBand: similarityResult.reviewBand,
+        needsTeacherApproval: similarityResult.needsTeacherApproval,
         submissionBlocked: false,
+        topMatch: similarityResult.topMatch,
+        analysis: similarityResult.analysis,
       },
       error: null,
     });
