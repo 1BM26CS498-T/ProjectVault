@@ -87,23 +87,24 @@ const authUrl = resolveAuthUrl();
 
 export const isNeonAuthConfigured = Boolean(authUrl);
 export const authClient = createAuthClient(authUrl, {
-  adapter: BetterAuthReactAdapter(),
-  fetchOptions: {
-    credentials: 'include',
-    onSuccess: (ctx) => {
-      const url = String(ctx?.request?.url || '');
-      if (url.includes('/sign-out')) {
-        clearFallbackJwt();
-        return;
-      }
-      const headerJwt = ctx?.response?.headers?.get?.('set-auth-jwt');
-      if (headerJwt) storeFallbackJwt(headerJwt);
-      const dataToken = ctx?.data?.session?.token || ctx?.data?.token;
-      if (dataToken && isValidJwtFormat(dataToken)) {
-        storeFallbackJwt(dataToken);
-      }
+  adapter: BetterAuthReactAdapter({
+    fetchOptions: {
+      credentials: 'include',
+      onSuccess: (ctx) => {
+        const url = String(ctx?.request?.url || '');
+        if (url.includes('/sign-out')) {
+          clearFallbackJwt();
+          return;
+        }
+        const headerJwt = ctx?.response?.headers?.get?.('set-auth-jwt');
+        if (headerJwt) storeFallbackJwt(headerJwt);
+        const dataToken = ctx?.data?.session?.token || ctx?.data?.token;
+        if (dataToken && isValidJwtFormat(dataToken)) {
+          storeFallbackJwt(dataToken);
+        }
+      },
     },
-  },
+  }),
 });
 
 export async function getAuthToken() {

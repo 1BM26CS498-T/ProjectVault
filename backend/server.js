@@ -465,13 +465,14 @@ function proxyNeonAuth(req, res) {
         res.setHeader(name, response.headers['set-cookie'].map((cookie) => {
           let adjusted = cookie.replace(/;\s*domain=[^;]*/i, '');
           adjusted = /;\s*path=[^;]*/i.test(adjusted)
-            ? adjusted.replace(/;\s*path=[^;]*/i, '; Path=/api/neon-auth')
-            : `${adjusted}; Path=/api/neon-auth`;
+            ? adjusted.replace(/;\s*path=[^;]*/i, '; Path=/')
+            : `${adjusted}; Path=/`;
           if (development && isPlainHttp) {
             adjusted = adjusted
               .replace(/^__Secure-/i, '__pv_secure_')
               .replace(/^__Host-/i, '__pv_host_')
               .replace(/;\s*secure/gi, '')
+              .replace(/;\s*partitioned/gi, '')
               .replace(/;\s*samesite=none/gi, '; SameSite=Lax');
           }
           return adjusted;
