@@ -45,16 +45,28 @@ export default function LoginPage({ navigate, intendedRole }) {
     setBusy(true);
 
     try {
+      const cleanEmail = email.trim().toLowerCase();
       const loginResult = await authClient.signIn.email({
-        email: email.trim(),
+        email: cleanEmail,
         password,
       });
 
-      if (loginResult.error) throw loginResult.error;
+      if (loginResult.error) {
+        const msg = String(loginResult.error.message || '');
+        if (loginResult.error.code === 'EMAIL_NOT_VERIFIED' || /not verified|verify your email/i.test(msg)) {
+          setShowVerification(true);
+        }
+        throw loginResult.error;
+      }
 
       const { data: profile, error: profileError } = await supabase.auth.getProjectVaultProfile();
 
-      if (profileError) throw profileError;
+      if (profileError) {
+        if (profileError.code === 'email_not_verified') {
+          setShowVerification(true);
+        }
+        throw profileError;
+      }
       if (!profile || !['student', 'faculty', 'admin'].includes(profile.role)) {
         throw new Error('Your account does not have a ProjectVault role yet. Ask your administrator to finish setting it up.');
       }

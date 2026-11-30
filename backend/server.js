@@ -436,6 +436,12 @@ function proxyNeonAuth(req, res) {
     headers.origin = appUrl;
     if (headers.referer) headers.referer = `${appUrl}/`;
   }
+  const isPlainHttp = !req.secure && req.get('x-forwarded-proto') !== 'https';
+  if (development && isPlainHttp && typeof headers.cookie === 'string') {
+    headers.cookie = headers.cookie
+      .replace(/(^|;\s*)__pv_secure_/g, '$1__Secure-')
+      .replace(/(^|;\s*)__pv_host_/g, '$1__Host-');
+  }
   const upstream = https.request(target, {
     method: req.method,
     headers,
@@ -453,7 +459,6 @@ function proxyNeonAuth(req, res) {
       'transfer-encoding',
       'upgrade',
     ]);
-    const isPlainHttp = !req.secure && req.get('x-forwarded-proto') !== 'https';
     for (const [name, value] of Object.entries(response.headers)) {
       if (value === undefined || hopByHopHeaders.has(name)) continue;
       if (name === 'set-cookie') {
@@ -464,6 +469,8 @@ function proxyNeonAuth(req, res) {
             : `${adjusted}; Path=/api/neon-auth`;
           if (development && isPlainHttp) {
             adjusted = adjusted
+              .replace(/^__Secure-/i, '__pv_secure_')
+              .replace(/^__Host-/i, '__pv_host_')
               .replace(/;\s*secure/gi, '')
               .replace(/;\s*samesite=none/gi, '; SameSite=Lax');
           }
@@ -473,6 +480,7 @@ function proxyNeonAuth(req, res) {
         res.setHeader(name, value);
       }
     }
+    res.setHeader('access-control-expose-headers', 'set-auth-jwt');
     response.pipe(res);
   });
 

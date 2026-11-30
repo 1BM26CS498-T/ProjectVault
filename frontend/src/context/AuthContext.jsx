@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import { supabase, isApiConfigured } from '../lib/supabase.js';
-import { authClient, isNeonAuthConfigured } from '../lib/neonAuth.js';
+import { authClient, clearFallbackJwt, isNeonAuthConfigured } from '../lib/neonAuth.js';
 
 const AuthContext = createContext(null);
 
@@ -74,6 +74,7 @@ export function AuthProvider({ children }) {
   }, [sessionState.data?.user?.id, sessionState.isPending]);
 
   async function logout() {
+    clearFallbackJwt();
     const result = await authClient.signOut();
     if (result.error) throw result.error;
     setUser(null);
