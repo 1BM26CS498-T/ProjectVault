@@ -2,34 +2,46 @@ export default function WorkflowStepper({ status = 'pending' }) {
   const normalized = String(status || 'pending').toLowerCase();
 
   let activeStep = 1;
-  if (normalized === 'pending' || normalized === 'changes_requested') activeStep = 2;
-  else if (normalized === 'approved') activeStep = 3;
-  else if (normalized === 'submitted') activeStep = 3;
-  else if (normalized === 'verified') activeStep = 4;
+  if (normalized === 'submitted') activeStep = 2;
+  else if (normalized === 'changes_requested' || normalized === 'pending' || normalized === 'approved') activeStep = 2;
+  else if (normalized === 'verified') activeStep = 3;
 
   const isRejected = normalized === 'rejected';
   const isChangesRequested = normalized === 'changes_requested';
+  const isLegacyApproved = normalized === 'approved';
+  const isLegacyPending = normalized === 'pending';
 
   const stages = [
-    { step: 1, label: 'Proposal Filed', hint: 'Idea & team registered' },
+    {
+      step: 1,
+      label: isLegacyPending ? 'Proposal Filed' : 'Project & Deliverables',
+      hint: isLegacyPending ? 'Awaiting files or review' : 'Report, video, demo & GitHub uploaded',
+    },
     {
       step: 2,
-      label: isRejected ? 'Not Approved' : isChangesRequested ? 'Revisions Requested' : 'Faculty Review',
-      hint: isRejected ? 'Proposal declined' : isChangesRequested ? 'Update & resubmit' : 'Guide evaluation',
+      label: isRejected
+        ? 'Not Approved'
+        : isChangesRequested
+          ? 'Revisions Requested'
+          : isLegacyApproved
+            ? 'Upload Final Files'
+            : 'Faculty Verification',
+      hint: isRejected
+        ? 'Submission declined'
+        : isChangesRequested
+          ? 'Update deliverables & resubmit'
+          : isLegacyApproved
+            ? 'Upload report & video in My Projects'
+            : 'Under faculty review & similarity audit',
     },
-    {
-      step: 3,
-      label: normalized === 'submitted' ? 'Files Submitted' : 'Final Submission',
-      hint: normalized === 'submitted' ? 'Ready for verification' : 'Report, demo & video',
-    },
-    { step: 4, label: 'Officially Verified', hint: 'Published to vault' },
+    { step: 3, label: 'Verified & Published', hint: 'Live in ProjectVault catalogue' },
   ];
 
   return (
     <div className="rounded-2xl border border-slate-200/90 bg-slate-50/70 p-4">
-      <div className="grid gap-3 sm:grid-cols-4">
+      <div className="grid gap-3 sm:grid-cols-3">
         {stages.map((item, idx) => {
-          const completed = !isRejected && (activeStep > item.step || (normalized === 'verified' && item.step === 4));
+          const completed = !isRejected && (activeStep > item.step || (normalized === 'verified' && item.step === 3));
           const current = activeStep === item.step && normalized !== 'verified';
 
           let pillClass = 'border-slate-200 bg-white text-slate-500';

@@ -1681,7 +1681,7 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
       [projectId, req.user.id],
     );
 
-    if (!rows[0] || !['approved', 'changes_requested'].includes(rows[0].status)) {
+    if (!rows[0] || !['pending', 'approved', 'changes_requested'].includes(String(rows[0].status || '').toLowerCase())) {
       throw httpError(409, 'Project not found or not ready for final submission.');
     }
 
@@ -1841,11 +1841,11 @@ app.post('/api/files/upload/:projectId', authOptional, loadAuthenticatedProfile,
     if (!expectedType || mimeType !== expectedType) throw httpError(400, 'Unsupported file format.');
     const projectResult = await pool.query(
       `SELECT id FROM projects WHERE id = $1 AND student_id = $2
-        AND LOWER(status) IN ('approved', 'changes_requested')`,
+        AND LOWER(status) IN ('pending', 'approved', 'changes_requested')`,
       [projectId, req.user.id],
     );
     if (!projectResult.rowCount) {
-      throw httpError(403, 'You can upload files only to your approved project.');
+      throw httpError(403, 'You can upload files only to your active project submission.');
     }
 
     storageKey = `${req.user.id}/${projectId}/${crypto.randomUUID()}`;

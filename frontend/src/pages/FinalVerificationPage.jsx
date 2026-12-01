@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { supabase } from '../lib/supabase.js';
+import { PROJECT_FILES_BUCKET } from '../lib/projectFiles.js';
 import PageBanner from '../components/PageBanner.jsx';
 import StatusBadge from '../components/StatusBadge.jsx';
 import ProjectCardSkeleton from '../components/ProjectCardSkeleton.jsx';
@@ -20,6 +21,8 @@ export default function FinalVerificationPage({ navigate }) {
   const [similarityByProject, setSimilarityByProject] = useState({});
   const [expandedAnalysis, setExpandedAnalysis] = useState({});
   const [analyzingId, setAnalyzingId] = useState(null);
+  const [attachmentLinks, setAttachmentLinks] = useState({});
+  const [loadingAttachmentsId, setLoadingAttachmentsId] = useState(null);
 
   const loadProjects = useCallback(async () => {
     if (!user?.id || user.role !== 'faculty' || !supabase) {
@@ -33,7 +36,7 @@ export default function FinalVerificationPage({ navigate }) {
 
     const { data, error: queryError } = await supabase
       .from('projects')
-      .select('id, title, description, technologies, github_url, student_id, faculty_guide_id, status, faculty_feedback, updated_at')
+      .select('id, title, description, technologies, github_url, demo_url, report_path, demo_video_path, student_id, faculty_guide_id, status, faculty_feedback, updated_at')
       .eq('faculty_guide_id', user.id)
       .in('status', ['submitted', 'Submitted'])
       .order('updated_at', { ascending: false });
@@ -88,6 +91,34 @@ export default function FinalVerificationPage({ navigate }) {
       }
     }
     setAnalyzingId(null);
+  }
+
+  async function loadProjectAttachments(project) {
+    if (!supabase?.storage || loadingAttachmentsId === project.id) return;
+    setLoadingAttachmentsId(project.id);
+    setError('');
+    try {
+      const next = { reportUrl: '', videoUrl: '' };
+      if (project.report_path) {
+        const { data, error: err } = await supabase.storage
+          .from(PROJECT_FILES_BUCKET)
+          .createSignedUrl(project.report_path, 3600);
+        if (err) throw err;
+        next.reportUrl = data?.signedUrl || '';
+      }
+      if (project.demo_video_path) {
+        const { data, error: err } = await supabase.storage
+          .from(PROJECT_FILES_BUCKET)
+          .createSignedUrl(project.demo_video_path, 3600);
+        if (err) throw err;
+        next.videoUrl = data?.signedUrl || '';
+      }
+      setAttachmentLinks((prev) => ({ ...prev, [project.id]: next }));
+    } catch (err) {
+      setError(err.message || 'Could not load project report/video links.');
+    } finally {
+      setLoadingAttachmentsId(null);
+    }
   }
 
   useEffect(() => {
@@ -300,7 +331,7 @@ export default function FinalVerificationPage({ navigate }) {
 
               {project.github_url && (
                 <p className="break-all text-sm">
-                  <span className="font-semibold text-slate-700">Final Repository: </span>
+                  <span className="font-semibold text-slate-700">GitHub Repository: </span>
                   <a
                     href={project.github_url}
                     target="_blank"
@@ -312,14 +343,60 @@ export default function FinalVerificationPage({ navigate }) {
                 </p>
               )}
 
-              <div className="flex flex-wrap gap-3">
-                <button
-                  type="button"
-                  onClick={() => navigate('project-detail', { id: project.id })}
-                  className="pv-btn-secondary text-xs"
-                >
-                  Inspect Full Project & Attachments →
-                </button>
+              <div className="space-y-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4">
+                <div className="flex flex-wrap items-center gap-2.5">
+                  {project.demo_url && (
+                    <a
+                      href={project.demo_url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="pv-btn-secondary px-3 py-1.5 text-xs"
+                    >
+                      Open Live Demo ↗
+                    </a>
+                  )}
+                  {(project.report_path || project.demo_video_path) && !attachmentLinks[project.id] && (
+                    <button
+                      type="button"
+                      disabled={loadingAttachmentsId === project.id}
+                      onClick={() => loadProjectAttachments(project)}
+                      className="pv-btn-secondary border-brand-200 bg-brand-50 px-3 py-1.5 text-xs text-brand-800"
+                    >
+                      {loadingAttachmentsId === project.id ? 'Loading Files…' : 'Load Report & Demo Video'}
+                    </button>
+                  )}
+                  {attachmentLinks[project.id]?.reportUrl && (
+                    <a
+                      href={attachmentLinks[project.id].reportUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="pv-btn-primary px-3 py-1.5 text-xs"
+                    >
+                      View / Download Report ↗
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => navigate('project-detail', { id: project.id })}
+                    className="pv-btn-secondary px-3 py-1.5 text-xs"
+                  >
+                    Inspect Full Details &amp; Similarity →
+                  </button>
+                </div>
+
+                {attachmentLinks[project.id]?.videoUrl && (
+                  <div>
+                    <p className="pv-label mb-2">Uploaded Demo Video</p>
+                    <video
+                      controls
+                      preload="metadata"
+                      className="max-h-72 w-full rounded-xl border border-slate-200 bg-slate-900"
+                    >
+                      <source src={attachmentLinks[project.id].videoUrl} />
+                      Your browser does not support video playback.
+                    </video>
+                  </div>
+                )}
               </div>
 
               <div className="border-t border-slate-100 pt-4">

@@ -158,9 +158,38 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
   }, [loadExternalReferences]);
 
   useEffect(() => {
-    if (draftProposal) {
-      void checkProposalSimilarity();
+    if (!draftProposal) return;
+
+    const precomputed = draftProposal?.finalSubmissionData?.analysis;
+    if (draftProposal.submittedInOneStep && precomputed) {
+      setAnalysisData(precomputed);
+      setScopes(precomputed.scopes || null);
+      setOverallSimilarity(precomputed.overallSimilarity ?? 0);
+      setSubmissionBlocked(Boolean(precomputed.submissionBlocked));
+      setResults(
+        (precomputed.matches || []).map((match, index) => ({
+          id: `${match.sourceType}-${match.sourceId || match.sourceUrl || match.sourceTitle}-${index}`,
+          title: match.sourceTitle,
+          score: match.similarityPercentage,
+          textScore: match.textSimilarityPercentage ?? null,
+          sourceType: match.sourceType,
+          origin: match.origin,
+          source_url: match.sourceUrl,
+          college: match.college,
+          stars: match.stars,
+          language: match.language,
+          description: match.description,
+          sharedKeywords: match.sharedKeywords || [],
+          codeComparison: match.codeComparison || null,
+          featureComparison: match.featureComparison || null,
+        })),
+      );
+      setSimilarityChecked(true);
+      setConfirmed(true);
+      return;
     }
+
+    void checkProposalSimilarity();
   }, [draftProposal, checkProposalSimilarity]);
 
   async function addExternalProject(event) {
@@ -595,6 +624,15 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
 
       {/* Confirmation & Continue */}
       <section className="pv-card border-sand-200 bg-sand-50/70 p-6">
+        {draftProposal.submittedInOneStep && !submissionBlocked && (
+          <div className="pv-alert-success mb-4">
+            <p className="font-bold">Project, Report PDF/DOCX, Demo Video &amp; Live Demo Submitted in 1 Step ✓</p>
+            <p className="mt-1 text-sm">
+              Your complete project package has been delivered directly to your assigned faculty guide ({draftProposal.facultyName || 'Faculty Guide'}) for verification and publication.
+            </p>
+          </div>
+        )}
+
         {submissionBlocked && (
           <div className="pv-alert-error mb-4">
             <p className="font-bold">Submission Blocked (&gt;90%)</p>
@@ -608,32 +646,34 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
           <div className="pv-alert-warn mb-4">
             <p className="font-bold">85%–90% Similarity Warning · Needs Teacher Approval</p>
             <p className="mt-1 text-sm">
-              Peak similarity is {overallSimilarity}%. Because it is 90% or below, your proposal can proceed to your faculty guide for approval and publication after reviewing the feature differences above.
+              Peak similarity is {overallSimilarity}%. Because it is 90% or below, your submission is forwarded to your faculty guide for approval and publication after reviewing the feature differences above.
             </p>
           </div>
         )}
 
         <p className="text-sm leading-6 text-sand-900">
-          Similarity percentages reflect overlapping keywords, technologies, and phrasing across Inside College, Outside College, and Worldwide sources. Review any close matches with your faculty guide.
+          Similarity percentages reflect overlapping PDF/DOCX report text, GitHub source code, technologies, and key features across Inside College, Outside College, and Worldwide sources.
         </p>
 
-        <label className="mt-4 flex items-start gap-3 text-sm font-medium text-slate-700">
-          <input
-            type="checkbox"
-            checked={confirmed}
-            onChange={(event) => setConfirmed(event.target.checked)}
-            className="mt-1 h-4 w-4 rounded border-slate-300"
-          />
-          <span>
-            I have reviewed the Inside College, Outside College, and Worldwide similarity results and am ready to continue.
-          </span>
-        </label>
+        {!draftProposal.submittedInOneStep && (
+          <label className="mt-4 flex items-start gap-3 text-sm font-medium text-slate-700">
+            <input
+              type="checkbox"
+              checked={confirmed}
+              onChange={(event) => setConfirmed(event.target.checked)}
+              className="mt-1 h-4 w-4 rounded border-slate-300"
+            />
+            <span>
+              I have reviewed the Inside College, Outside College, and Worldwide similarity results and am ready to continue.
+            </span>
+          </label>
+        )}
 
         <div className="mt-5 flex flex-wrap gap-3">
           <button
             type="button"
             disabled={
-              !confirmed ||
+              (!confirmed && !draftProposal.submittedInOneStep) ||
               !similarityChecked ||
               checkingSimilarity ||
               submissionBlocked ||
@@ -644,13 +684,15 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
           >
             Continue to Dashboard
           </button>
-          <button
-            type="button"
-            onClick={() => navigate('propose')}
-            className="pv-btn-secondary"
-          >
-            Edit Proposal
-          </button>
+          {!draftProposal.submittedInOneStep && (
+            <button
+              type="button"
+              onClick={() => navigate('propose')}
+              className="pv-btn-secondary"
+            >
+              Edit Submission
+            </button>
+          )}
           <button
             type="button"
             onClick={() => navigate('my-projects')}

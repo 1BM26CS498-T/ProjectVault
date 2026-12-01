@@ -255,7 +255,7 @@ export default function MyProjectsPage({ navigate }) {
             onClick={() => navigate('propose')}
             className="rounded-xl bg-sage-100 px-4 py-2.5 text-sm font-bold text-slate-900 shadow-sm hover:bg-white"
           >
-            + Submit Proposal
+            + Submit Project
           </button>
         }
       />
@@ -383,7 +383,7 @@ export default function MyProjectsPage({ navigate }) {
                   <div className="pv-alert-info">
                     <p className="font-semibold">
                       {statusLower === 'submitted'
-                        ? 'Final submission received. Your project is awaiting faculty verification.'
+                        ? 'Complete project package submitted. Awaiting faculty verification & publication.'
                         : 'Proposal approved! Upload your final report and demo video below for faculty verification.'}
                     </p>
                   </div>
@@ -441,14 +441,18 @@ export default function MyProjectsPage({ navigate }) {
                   </p>
                 </div>
 
-                {['approved', 'changes_requested'].includes(statusLower) && (
+                {['pending', 'approved', 'changes_requested'].includes(statusLower) && (
                   <form
                     onSubmit={(event) => submitFinalProject(event, project)}
                     className="rounded-2xl border border-brand-200/80 bg-brand-50/40 p-5"
                   >
-                    <h3 className="text-base font-extrabold text-slate-900">Submit Final Deliverables</h3>
+                    <h3 className="text-base font-extrabold text-slate-900">
+                      {statusLower === 'changes_requested'
+                        ? 'Upload Updated Deliverables'
+                        : 'Submit Final Deliverables'}
+                    </h3>
                     <p className="mt-1 text-xs leading-5 text-slate-600">
-                      Reports: PDF/DOC/DOCX up to 20 MB. Videos: MP4/MOV/WEBM/M4V up to 500 MB.
+                      Reports: PDF/DOCX up to 20 MB. Videos: MP4/MOV/WEBM/M4V up to 500 MB.
                     </p>
 
                     <div className="mt-4 grid gap-4 md:grid-cols-3">
@@ -460,7 +464,7 @@ export default function MyProjectsPage({ navigate }) {
                           id={`report-${project.id}`}
                           type="file"
                           required
-                          accept=".pdf,.doc,.docx,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                          accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                           onChange={(event) => updateUploadForm(project.id, 'reportFile', event.target.files?.[0] || null)}
                           className="pv-input bg-white p-2 text-xs"
                         />

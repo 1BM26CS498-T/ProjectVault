@@ -21,12 +21,12 @@ const dashboardLabels = {
 
 const rolePages = {
   student: [
-    ['Submit Proposal', 'propose', DocumentPlusIcon],
+    ['Submit Project', 'propose', DocumentPlusIcon],
     ['My Projects', 'my-projects', FolderIcon],
   ],
   faculty: [
-    ['Proposal Reviews', 'proposals', ClipboardCheckIcon],
     ['Final Verification', 'final-verification', CheckBadgeIcon],
+    ['Pending Proposals', 'proposals', ClipboardCheckIcon],
     ['Verified History', 'verified-history', ShieldIcon],
   ],
   admin: [

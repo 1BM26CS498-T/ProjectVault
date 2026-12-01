@@ -1,6 +1,13 @@
 import { useEffect, useState } from 'react';
 import { useAuth } from '../context/AuthContext.jsx';
 import { supabase } from '../lib/supabase.js';
+import {
+  DEMO_VIDEO_MAX_BYTES,
+  PROJECT_FILES_BUCKET,
+  REPORT_MAX_BYTES,
+  removeSubmissionFiles,
+  uploadSubmissionFiles,
+} from '../lib/projectFiles.js';
 import PageBanner from '../components/PageBanner.jsx';
 
 export default function SubmitProposalPage({ setDraftProposal, navigate }) {
@@ -9,7 +16,12 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
   const [faculty, setFaculty] = useState([]);
   const [loadingFaculty, setLoadingFaculty] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [submitPhase, setSubmitPhase] = useState('');
+  const [videoProgress, setVideoProgress] = useState(0);
   const [error, setError] = useState('');
+
+  const [reportFile, setReportFile] = useState(null);
+  const [videoFile, setVideoFile] = useState(null);
 
   const [form, setForm] = useState({
     title: '',
@@ -64,15 +76,15 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
     return (
       <div className="mx-auto max-w-3xl space-y-6">
         <PageBanner
-          eyebrow="Proposals"
-          title="Submit Project Proposal"
+          eyebrow="Project Submission"
+          title="Submit Complete Project"
           subtitle="Available exclusively for student accounts."
           image="/images/collaboration-studio.jpg"
           compact
         />
         <div className="pv-alert-warn">
           <h3 className="font-bold">Student Access Only</h3>
-          <p className="mt-1 text-sm">Only students can submit project proposals.</p>
+          <p className="mt-1 text-sm">Only students can submit projects.</p>
         </div>
       </div>
     );
@@ -95,7 +107,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
       !form.tech.trim() ||
       !form.teamName.trim()
     ) {
-      setError('Please fill out all required fields.');
+      setError('Please fill out all required project fields.');
       return;
     }
 
@@ -107,7 +119,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
     if (
       !/^https?:\/\/(www\.)?github\.com\/[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+\/?$/.test(form.repo.trim())
     ) {
-      setError('Enter a valid GitHub repository URL.');
+      setError('Enter a valid public GitHub repository URL.');
       return;
     }
 
@@ -126,16 +138,44 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
       return;
     }
 
-    if (form.demoUrl.trim()) {
-      try {
-        const demoUrl = new URL(form.demoUrl.trim());
-        if (!['http:', 'https:'].includes(demoUrl.protocol)) {
-          throw new Error();
-        }
-      } catch {
-        setError('Enter a valid demo link starting with https://.');
-        return;
+    if (!form.demoUrl.trim()) {
+      setError('Live Demo Link is required for single-step submission.');
+      return;
+    }
+
+    try {
+      const demoUrl = new URL(form.demoUrl.trim());
+      if (!['http:', 'https:'].includes(demoUrl.protocol)) {
+        throw new Error();
       }
+    } catch {
+      setError('Enter a valid live demo link starting with http:// or https://.');
+      return;
+    }
+
+    if (!reportFile || !videoFile) {
+      setError('Please attach both your Project Report (PDF/DOCX) and Demo Video.');
+      return;
+    }
+
+    const reportExt = reportFile.name.split('.').pop()?.toLowerCase();
+    if (!['pdf', 'docx'].includes(reportExt || '')) {
+      setError('Project Report must be a .pdf or .docx file.');
+      return;
+    }
+    if (reportFile.size > REPORT_MAX_BYTES) {
+      setError('The project report must be 20 MB or smaller.');
+      return;
+    }
+
+    const videoExt = videoFile.name.split('.').pop()?.toLowerCase();
+    if (!['mp4', 'mov', 'webm', 'm4v'].includes(videoExt || '')) {
+      setError('Demo Video must be MP4, MOV, WEBM, or M4V.');
+      return;
+    }
+    if (videoFile.size > DEMO_VIDEO_MAX_BYTES) {
+      setError('The demo video must be 500 MB or smaller.');
+      return;
     }
 
     if (!supabase || !user.collegeId) {
@@ -144,10 +184,14 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
     }
 
     setSaving(true);
+    setVideoProgress(0);
+    setSubmitPhase('Saving project details…');
+
+    let createdProjectId = null;
+    let uploadedPaths = [];
 
     try {
       const selectedFaculty = faculty.find((member) => member.id === form.guideId);
-
       if (!selectedFaculty) {
         throw new Error('Please select a valid faculty member from your college.');
       }
@@ -177,7 +221,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
           technologies,
           team_name: form.teamName.trim(),
           github_url: form.repo.trim(),
-          demo_url: form.demoUrl.trim() || null,
+          demo_url: form.demoUrl.trim(),
           student_id: user.id,
           faculty_guide_id: selectedFaculty.id,
           status: 'pending',
@@ -187,6 +231,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
         .single();
 
       if (projectError) throw projectError;
+      createdProjectId = project.id;
 
       if (teammates.length > 0) {
         const teamRows = teammates.map((memberName) => ({
@@ -200,10 +245,30 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
           .insert(teamRows);
 
         if (teamError) {
-          throw new Error(
-            `Project saved, but teammates could not be saved: ${teamError.message}`
-          );
+          throw new Error(`Project saved, but teammates could not be saved: ${teamError.message}`);
         }
+      }
+
+      setSubmitPhase('Uploading project report & demo video…');
+      const uploads = await uploadSubmissionFiles({
+        userId: user.id,
+        projectId: project.id,
+        reportFile,
+        videoFile,
+        onVideoProgress: setVideoProgress,
+      });
+      uploadedPaths = uploads.uploadedPaths;
+
+      setSubmitPhase('Checking PDF report, GitHub source code & 3-scope similarity…');
+      const { data: finalData, error: submitError } = await supabase.rpc('submit_project_final', {
+        p_project_id: project.id,
+        p_demo_url: form.demoUrl.trim(),
+        p_report_path: uploads.reportPath,
+        p_demo_video_path: uploads.videoPath,
+      });
+
+      if (submitError) {
+        throw submitError;
       }
 
       const draft = {
@@ -215,14 +280,33 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
         college: user.college,
         projectId: project.id,
         facultyName: selectedFaculty.full_name,
+        submittedInOneStep: true,
+        finalSubmissionData: finalData || null,
+        submittedStatus: 'submitted',
       };
 
       setDraftProposal(draft);
       navigate('similar');
     } catch (err) {
-      setError(err.message || 'Could not save the proposal.');
+      // Clean up temporary uploads & incomplete pending project so user can revise & retry cleanly
+      if (uploadedPaths.length > 0) {
+        try {
+          await removeSubmissionFiles(uploadedPaths);
+        } catch {
+          // Best-effort cleanup
+        }
+      }
+      if (createdProjectId) {
+        try {
+          await supabase.projects.delete(createdProjectId);
+        } catch {
+          // Best-effort cleanup
+        }
+      }
+      setError(err.message || 'Could not complete project submission.');
     } finally {
       setSaving(false);
+      setSubmitPhase('');
     }
   }
 
@@ -234,8 +318,11 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
     form.features,
     form.tech,
     form.repo,
+    form.demoUrl,
     form.teamName,
     form.team,
+    reportFile ? 'ok' : '',
+    videoFile ? 'ok' : '',
   ];
   const filledCount = requiredFields.filter((val) => String(val || '').trim().length > 0).length;
   const progressPct = Math.round((filledCount / requiredFields.length) * 100);
@@ -243,15 +330,15 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <PageBanner
-        eyebrow="Step 1 · Proposal Registration"
-        title="Submit Project Proposal"
-        subtitle="Present your problem statement, technical architecture, and team to a faculty guide in your college."
+        eyebrow="Single-Step Submission · Ready for Faculty Verification"
+        title="Submit Project & Final Deliverables"
+        subtitle="Upload your proposal details, GitHub code link, PDF/DOCX report, demo video, and live demo link together in one step for immediate similarity verification and faculty review."
         image="/images/collaboration-studio.jpg"
         compact
       >
         <div className="rounded-xl border border-white/20 bg-white/10 p-3 backdrop-blur-sm">
           <div className="flex items-center justify-between text-xs font-semibold text-white">
-            <span>Proposal Completion</span>
+            <span>Submission Completion</span>
             <span>{progressPct}%</span>
           </div>
           <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/20">
@@ -378,7 +465,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
               required
               rows={3}
               className="pv-input"
-              placeholder="List the core capabilities and user workflows..."
+              placeholder="List one feature per line so ProjectVault can compare features cleanly with previous projects..."
             />
           </div>
 
@@ -398,7 +485,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
 
         <div className="space-y-4">
           <h2 className="border-b border-slate-100 pb-2 text-base font-extrabold text-slate-900">
-            3. Repository, Prototype & Team
+            3. GitHub Source, Deliverables & Team (All-in-One)
           </h2>
 
           <div>
@@ -407,30 +494,100 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
               id="proposal-repo"
               name="repo"
               type="url"
+              required
               value={form.repo}
               onChange={updateField}
               className="pv-input"
               placeholder="https://github.com/username/repository"
             />
+            <p className="mt-1 text-xs text-slate-500">
+              Used for live source-code &amp; feature comparison against college and worldwide GitHub projects.
+            </p>
           </div>
 
-          <section className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 sm:p-5">
-            <p className="text-sm font-bold text-slate-900">Prototype Demo (Optional)</p>
-            <p className="mt-1 text-xs leading-5 text-slate-600">
-              If you have an early prototype, share its link here. Final reports and demo videos are uploaded after proposal approval.
-            </p>
-            <div className="mt-3">
-              <label htmlFor="demoUrl" className="pv-label">Live demo link</label>
-              <input
-                id="demoUrl"
-                name="demoUrl"
-                type="url"
-                value={form.demoUrl || ''}
-                onChange={(event) => setForm((previous) => ({ ...previous, demoUrl: event.target.value }))}
-                placeholder="https://your-demo.example"
-                className="pv-input bg-white"
-              />
+          <section className="space-y-4 rounded-2xl border border-brand-200/80 bg-brand-50/40 p-4 sm:p-5">
+            <div>
+              <p className="text-sm font-extrabold text-slate-900">
+                Report PDF/DOCX, Demo Video &amp; Live Demo Link *
+              </p>
+              <p className="mt-0.5 text-xs leading-5 text-slate-600">
+                Everything is submitted in a single step so your faculty guide can inspect your report, video, GitHub code, and similarity check right away. Submissions above 90% similarity are automatically blocked.
+              </p>
             </div>
+
+            <div className="grid gap-4 md:grid-cols-3">
+              <div>
+                <label htmlFor="proposal-report-file" className="pv-label">
+                  Project Report (PDF / DOCX) *
+                </label>
+                <input
+                  id="proposal-report-file"
+                  type="file"
+                  required
+                  accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+                  onChange={(event) => setReportFile(event.target.files?.[0] || null)}
+                  className="pv-input bg-white p-2 text-xs"
+                />
+                <p className="mt-1 truncate text-xs text-slate-500">
+                  {reportFile
+                    ? `${reportFile.name} · ${(reportFile.size / (1024 * 1024)).toFixed(2)} MB`
+                    : 'Required · PDF or DOCX · max 20 MB'}
+                </p>
+              </div>
+
+              <div>
+                <label htmlFor="proposal-video-file" className="pv-label">
+                  Demo Video *
+                </label>
+                <input
+                  id="proposal-video-file"
+                  type="file"
+                  required
+                  accept="video/mp4,video/quicktime,video/webm,video/x-m4v,.mp4,.mov,.webm,.m4v"
+                  onChange={(event) => setVideoFile(event.target.files?.[0] || null)}
+                  className="pv-input bg-white p-2 text-xs"
+                />
+                <p className="mt-1 truncate text-xs text-slate-500">
+                  {videoFile
+                    ? `${videoFile.name} · ${(videoFile.size / (1024 * 1024)).toFixed(1)} MB`
+                    : 'Required · MP4/MOV/WEBM · max 500 MB'}
+                </p>
+              </div>
+
+              <div>
+                <label htmlFor="demoUrl" className="pv-label">
+                  Live Demo Link *
+                </label>
+                <input
+                  id="demoUrl"
+                  name="demoUrl"
+                  type="url"
+                  required
+                  value={form.demoUrl || ''}
+                  onChange={updateField}
+                  placeholder="https://your-demo.example"
+                  className="pv-input bg-white"
+                />
+                <p className="mt-1 text-xs text-slate-500">Deployed app or walkthrough URL</p>
+              </div>
+            </div>
+
+            {saving && (
+              <div className="rounded-xl border border-brand-200 bg-white p-3" aria-live="polite">
+                <div className="flex justify-between text-xs font-bold text-slate-700">
+                  <span>{submitPhase || 'Submitting project…'}</span>
+                  {videoProgress > 0 && <span>{videoProgress}%</span>}
+                </div>
+                {videoProgress > 0 && (
+                  <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-200">
+                    <div
+                      className="h-full rounded-full bg-brand-600 transition-all duration-300"
+                      style={{ width: `${videoProgress}%` }}
+                    />
+                  </div>
+                )}
+              </div>
+            )}
           </section>
 
           <div className="grid gap-4 md:grid-cols-2">
@@ -453,6 +610,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
               <input
                 id="proposal-team"
                 name="team"
+                required
                 value={form.team}
                 onChange={updateField}
                 className="pv-input"
@@ -465,6 +623,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
         <div className="flex flex-wrap justify-end gap-3 border-t border-slate-100 pt-5">
           <button
             type="button"
+            disabled={saving}
             onClick={() => navigate('dashboard')}
             className="pv-btn-secondary"
           >
@@ -475,7 +634,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
             disabled={saving || loadingFaculty || faculty.length === 0}
             className="pv-btn-primary"
           >
-            {saving ? 'Saving...' : 'Save & Check Similar Projects →'}
+            {saving ? (submitPhase || 'Uploading & Checking Similarity...') : 'Submit Project, Report & Video →'}
           </button>
         </div>
       </form>

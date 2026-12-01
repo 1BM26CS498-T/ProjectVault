@@ -130,12 +130,12 @@ export default function DashboardPage({ navigate }) {
       tag: 'Workspace',
     },
     {
-      title: 'Submit a Proposal',
-      description: 'Draft a new project idea, run similarity checks, and assign a faculty guide.',
+      title: 'Submit Project & Deliverables',
+      description: 'Submit your proposal, GitHub code link, PDF/DOCX report, demo video, and demo link in 1 step.',
       page: 'propose',
       Icon: DocumentPlusIcon,
       image: '/images/study-lounge.jpg',
-      tag: 'New Idea',
+      tag: '1-Step Submit',
     },
     {
       title: 'Explore Online Projects',
@@ -149,20 +149,20 @@ export default function DashboardPage({ navigate }) {
 
   const facultyActions = [
     {
-      title: 'Proposal Reviews',
-      description: 'Evaluate student proposals assigned to you and record formal decisions.',
-      page: 'proposals',
-      Icon: ClipboardCheckIcon,
-      image: '/images/collaboration-studio.jpg',
-      tag: 'Action Queue',
-    },
-    {
-      title: 'Final Verification',
-      description: 'Inspect completed student submissions, reports, and issue official verification.',
+      title: 'Final Verification & Publish',
+      description: 'Inspect complete student submissions (report, video, GitHub code & similarity) and verify in 1 step.',
       page: 'final-verification',
       Icon: CheckBadgeIcon,
       image: '/images/study-lounge.jpg',
-      tag: 'Sign-off',
+      tag: 'Sign-off & Publish',
+    },
+    {
+      title: 'Pending Proposals',
+      description: 'Evaluate any legacy proposals awaiting initial review before file upload.',
+      page: 'proposals',
+      Icon: ClipboardCheckIcon,
+      image: '/images/collaboration-studio.jpg',
+      tag: 'Legacy Queue',
     },
     {
       title: 'Verified Project History',
