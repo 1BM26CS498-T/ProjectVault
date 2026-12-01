@@ -156,14 +156,5 @@ CREATE TABLE IF NOT EXISTS project_files (
 
 CREATE INDEX IF NOT EXISTS project_files_project_idx ON project_files(project_id);
 INSERT INTO colleges (college_name)
-VALUES ('BMS college of engineering'), ('RNSIT'), ('PES University'), ('RV College of Engineering'), ('MS Ramaiah Institute of Technology'),
-       ('Dayananda Sagar College of Engineering'), ('BMS Institute of Technology and Management'), ('Sir MVIT'), ('New Horizon College of Engineering'), ('JSS Science and Technology University'), 
-       ('Bangalore Institute of Technology'), ('Acharya Institute of Technology'), ('CMR Institute of Technology'), ('Nitte Meenakshi Institute of Technology'), ('SJB Institute of Technology'),
-       ('PESIT South Campus'), ('PESIT North Campus'), ('BMS College of Architecture'), ('BMS College of Pharmacy'), ('BMS College of Dental Sciences'),
-       ('BMS College of Law'), ('BMS College of Nursing'), ('BMS College of Physiotherapy'), ('BMS College of Management Studies'), ('BMS College of Science'),
-       ('BMS College of Arts and Commerce'), ('BMS College of Education'), ('BMS College of Engineering and Technology'), ('BMS College of Fine Arts'), ('BMS College of Journalism and Mass Communication'),
-       ('BMS College of Social Work'), ('BMS College of Performing Arts'), ('BMS College of Hotel Management and Catering Technology'), ('BMS College of Fashion Technology'), ('BMS College of Animation and Multimedia'),
-       ('BMS College of Interior Design'), ('BMS College of Event Management'), ('BMS College of Sports Science and Physical Education'), ('BMS College of Yoga and Naturopathy'), ('BMS College of Ayurveda'),
-       ('BMS College of Homeopathy'), ('BMS College of Unani Medicine'), ('BMS College of Siddha Medicine'), ('BMS College of Naturopathy and Yoga Therapy'), ('BMS College of Acupuncture'),
-       ('BMS College of Chiropractic Medicine'), ('BMS College of Osteopathy'), ('BMS College of Reflexology and Acupressure Therapy')
+VALUES ('BMS College of Engineering')
 ON CONFLICT (college_name) DO NOTHING;

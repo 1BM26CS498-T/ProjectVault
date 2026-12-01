@@ -50,6 +50,18 @@ export default function AdminPage({ navigate }) {
   const [facultyCollegeId, setFacultyCollegeId] = useState('');
   const [savingFaculty, setSavingFaculty] = useState(false);
   const [mailStatus, setMailStatus] = useState({ smtpConfigured: false, inAppInboxEnabled: true });
+  const [showSmtpSetup, setShowSmtpSetup] = useState(false);
+  const [smtpForm, setSmtpForm] = useState({
+    host: 'smtp.gmail.com',
+    port: '587',
+    user: '',
+    password: '',
+    from: '',
+    testRecipient: '',
+  });
+  const [savingSmtp, setSavingSmtp] = useState(false);
+  const [smtpSetupError, setSmtpSetupError] = useState('');
+  const [smtpSetupMessage, setSmtpSetupMessage] = useState('');
   const [inviteResult, setInviteResult] = useState(null);
   const [copiedInvite, setCopiedInvite] = useState(false);
   const [mailRecipient, setMailRecipient] = useState(null);
@@ -142,7 +154,11 @@ export default function AdminPage({ navigate }) {
         ['pending FAQ questions', pendingFaqsResult.error],
       ].filter(([, queryError]) => queryError);
 
-      setColleges(collegesResult.data || []);
+      const loadedColleges = collegesResult.data || [];
+      setColleges(loadedColleges);
+      if (loadedColleges.length === 1) {
+        setFacultyCollegeId((prev) => prev || String(loadedColleges[0].id));
+      }
       setProfiles(profilesResult.data || []);
       const projectRows = projectsResult.data || [];
       setRecentProjects(projectRows);
@@ -176,6 +192,15 @@ export default function AdminPage({ navigate }) {
       const mailStatusRes = await supabase.admin.getMailStatus();
       if (mailStatusRes?.data) {
         setMailStatus(mailStatusRes.data);
+        if (mailStatusRes.data.smtpHost || mailStatusRes.data.smtpUser) {
+          setSmtpForm((prev) => ({
+            ...prev,
+            host: mailStatusRes.data.smtpHost || prev.host,
+            port: String(mailStatusRes.data.smtpPort || prev.port),
+            user: mailStatusRes.data.smtpUser || prev.user,
+            from: mailStatusRes.data.smtpFrom || prev.from,
+          }));
+        }
       }
     } catch (loadError) {
       setConnectionError(`Database request failed: ${loadError.message || 'Check the PostgreSQL API, network, and account permissions.'}`);
@@ -585,6 +610,39 @@ export default function AdminPage({ navigate }) {
       window.setTimeout(() => setCopiedInvite(false), 2000);
     } catch {
       setCopiedInvite(false);
+    }
+  }
+
+  async function handleConfigureSmtp(event) {
+    event.preventDefault();
+    if (!supabase?.admin?.configureSmtp || savingSmtp) return;
+    setSmtpSetupError('');
+    setSmtpSetupMessage('');
+    setSavingSmtp(true);
+    try {
+      const { data, error: smtpErr } = await supabase.admin.configureSmtp({
+        host: smtpForm.host.trim() || 'smtp.gmail.com',
+        port: Number(smtpForm.port || 587),
+        user: smtpForm.user.trim(),
+        password: smtpForm.password.trim(),
+        from: smtpForm.from.trim() || smtpForm.user.trim(),
+        testRecipient: smtpForm.testRecipient.trim(),
+      });
+      if (smtpErr) throw smtpErr;
+      setMailStatus((prev) => ({
+        ...prev,
+        smtpConfigured: true,
+        smtpHost: data?.smtpHost,
+        smtpPort: data?.smtpPort,
+        smtpUser: data?.smtpUser,
+        smtpFrom: data?.smtpFrom,
+      }));
+      setSmtpSetupMessage(data?.message || 'Direct SMTP email enabled.');
+      setSmtpForm((prev) => ({ ...prev, password: '' }));
+    } catch (err) {
+      setSmtpSetupError(err.message || 'Could not verify SMTP settings.');
+    } finally {
+      setSavingSmtp(false);
     }
   }
 
@@ -1289,16 +1347,121 @@ export default function AdminPage({ navigate }) {
                 <h2 className="text-lg font-extrabold text-slate-900">Invite Faculty</h2>
                 <p className="mt-0.5 text-xs text-slate-500">Send an institutional invitation and assign a college.</p>
               </div>
-              <span
-                className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                  mailStatus.smtpConfigured
-                    ? 'border-sage-200 bg-sage-50 text-sage-800'
-                    : 'border-brand-200 bg-brand-50 text-brand-800'
-                }`}
-              >
-                {mailStatus.smtpConfigured ? 'SMTP Email Active' : 'Link + Webmail + Inbox Ready'}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                    mailStatus.smtpConfigured
+                      ? 'border-sage-200 bg-sage-50 text-sage-800'
+                      : 'border-brand-200 bg-brand-50 text-brand-800'
+                  }`}
+                >
+                  {mailStatus.smtpConfigured
+                    ? `SMTP Active (${mailStatus.smtpUser || 'Connected'})`
+                    : 'Direct Mail Not Connected'}
+                </span>
+                <button
+                  type="button"
+                  onClick={() => setShowSmtpSetup((prev) => !prev)}
+                  className="pv-btn-secondary px-2.5 py-1 text-[11px]"
+                >
+                  {showSmtpSetup ? 'Hide Mail Setup' : mailStatus.smtpConfigured ? 'SMTP Settings' : 'Enable Direct Email'}
+                </button>
+              </div>
             </div>
+
+            {showSmtpSetup && (
+              <form
+                onSubmit={handleConfigureSmtp}
+                className="mt-4 space-y-3 rounded-2xl border border-brand-200/80 bg-brand-50/40 p-4 text-xs"
+              >
+                <div>
+                  <p className="font-extrabold text-slate-900">Direct Email Setup (Gmail / SMTP)</p>
+                  <p className="mt-0.5 text-[11px] leading-4 text-slate-600">
+                    To send emails directly from ProjectVault without opening Gmail manually, enter your Gmail address and a 16-character Google App Password (Google Account → Security → 2-Step Verification → App passwords).
+                  </p>
+                </div>
+
+                {smtpSetupError && <p role="alert" className="pv-alert-error">{smtpSetupError}</p>}
+                {smtpSetupMessage && <p role="status" className="pv-alert-success">{smtpSetupMessage}</p>}
+
+                <div className="grid gap-3 sm:grid-cols-2">
+                  <div>
+                    <label htmlFor="smtp-host" className="pv-label">SMTP Host</label>
+                    <input
+                      id="smtp-host"
+                      required
+                      value={smtpForm.host}
+                      onChange={(e) => setSmtpForm((prev) => ({ ...prev, host: e.target.value }))}
+                      placeholder="smtp.gmail.com"
+                      className="pv-input bg-white text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="smtp-port" className="pv-label">Port</label>
+                    <input
+                      id="smtp-port"
+                      type="number"
+                      required
+                      value={smtpForm.port}
+                      onChange={(e) => setSmtpForm((prev) => ({ ...prev, port: e.target.value }))}
+                      placeholder="587"
+                      className="pv-input bg-white text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="smtp-user" className="pv-label">Gmail / SMTP Email</label>
+                    <input
+                      id="smtp-user"
+                      type="email"
+                      required
+                      value={smtpForm.user}
+                      onChange={(e) => setSmtpForm((prev) => ({ ...prev, user: e.target.value }))}
+                      placeholder="you@gmail.com"
+                      className="pv-input bg-white text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="smtp-pass" className="pv-label">App Password</label>
+                    <input
+                      id="smtp-pass"
+                      type="password"
+                      required={!mailStatus.smtpConfigured}
+                      value={smtpForm.password}
+                      onChange={(e) => setSmtpForm((prev) => ({ ...prev, password: e.target.value }))}
+                      placeholder="16-char Google App Password"
+                      className="pv-input bg-white text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="smtp-from" className="pv-label">From Name / Address</label>
+                    <input
+                      id="smtp-from"
+                      value={smtpForm.from}
+                      onChange={(e) => setSmtpForm((prev) => ({ ...prev, from: e.target.value }))}
+                      placeholder="ProjectVault <you@gmail.com>"
+                      className="pv-input bg-white text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label htmlFor="smtp-test" className="pv-label">Send Test Email To (Optional)</label>
+                    <input
+                      id="smtp-test"
+                      type="email"
+                      value={smtpForm.testRecipient}
+                      onChange={(e) => setSmtpForm((prev) => ({ ...prev, testRecipient: e.target.value }))}
+                      placeholder="test@gmail.com"
+                      className="pv-input bg-white text-xs"
+                    />
+                  </div>
+                </div>
+
+                <div className="flex justify-end">
+                  <button type="submit" disabled={savingSmtp} className="pv-btn-primary px-4 py-2 text-xs">
+                    {savingSmtp ? 'Verifying & Saving…' : 'Verify & Enable Direct Email'}
+                  </button>
+                </div>
+              </form>
+            )}
 
             <form onSubmit={handleCreateFaculty} className="mt-4 space-y-4">
               <div>

@@ -202,17 +202,31 @@ const selectGrants = {
   project_reviews: new Set(['authenticated']),
 };
 
-const mailer = process.env.SMTP_HOST
-  ? nodemailer.createTransport({
-      host: process.env.SMTP_HOST,
+let activeSmtpConfig = process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASSWORD
+  ? {
+      host: process.env.SMTP_HOST.trim(),
       port: Number(process.env.SMTP_PORT || 587),
-      secure: Number(process.env.SMTP_PORT || 587) === 465,
-      auth: {
-        user: process.env.SMTP_USER,
-        pass: process.env.SMTP_PASSWORD,
-      },
-    })
+      user: process.env.SMTP_USER.trim(),
+      pass: process.env.SMTP_PASSWORD,
+      from: (process.env.SMTP_FROM || process.env.SMTP_USER || '').trim(),
+    }
   : null;
+
+function buildMailerTransport(cfg) {
+  if (!cfg?.host || !cfg?.user || !cfg?.pass) return null;
+  const portNum = Number(cfg.port || 587);
+  return nodemailer.createTransport({
+    host: cfg.host,
+    port: portNum,
+    secure: portNum === 465,
+    auth: {
+      user: cfg.user,
+      pass: cfg.pass,
+    },
+  });
+}
+
+let activeMailer = buildMailerTransport(activeSmtpConfig);
 
 function httpError(status, message, code = 'request_error') {
   const error = new Error(message);
@@ -525,7 +539,7 @@ function safeUser(profile) {
 }
 
 function isSmtpConfigured() {
-  return Boolean(mailer && process.env.SMTP_FROM);
+  return Boolean(activeMailer && activeSmtpConfig?.from);
 }
 
 function buildComposeLinks({ to, subject, body }) {
@@ -569,9 +583,9 @@ async function ensureMessagesTable() {
 
 async function sendMail({ to, subject, text, html }) {
   if (!isSmtpConfigured()) {
-    throw httpError(503, 'Email delivery is not configured. Configure SMTP_HOST, SMTP_USER, SMTP_PASSWORD, and SMTP_FROM.', 'email_not_configured');
+    throw httpError(503, 'Direct SMTP email is not configured yet. Set up Gmail / SMTP in Admin Dashboard or .env.local.', 'email_not_configured');
   }
-  await mailer.sendMail({ from: process.env.SMTP_FROM, to, subject, text, html });
+  await activeMailer.sendMail({ from: activeSmtpConfig.from, to, subject, text, html });
 }
 
 async function deliverMailAndInbox({
@@ -783,19 +797,112 @@ app.post('/api/auth/pending-registration', authLimiter, asyncRoute(async (req, r
 }));
 
 app.get('/api/auth/invite', authLimiter, asyncRoute(async (req, res) => {
-  const token = String(req.query.token || '');
+  const token = String(req.query.token || '').trim();
   if (token.length < 32 || token.length > 128) throw httpError(400, 'This invitation link is invalid.');
   const { rows } = await pool.query(
-    `SELECT p.email, p.full_name, p.college_id, c.college_name
+    `SELECT p.email, p.full_name, p.college_id, p.status, c.college_name,
+            (t.expires_at > NOW()) AS not_expired
        FROM email_tokens t
        JOIN profiles p ON p.id = t.profile_id
        LEFT JOIN colleges c ON c.id = p.college_id
-      WHERE t.token_hash = $1 AND t.purpose = 'invite' AND t.expires_at > NOW()
-        AND p.role = 'faculty' AND p.status = 'Pending'`,
+      WHERE t.token_hash = $1 AND t.purpose = 'invite' AND p.role = 'faculty'`,
     [sha256(token)],
   );
-  if (!rows[0]) throw httpError(400, 'This invitation link has expired or is invalid.');
-  res.json({ invite: rows[0] });
+  const invite = rows[0];
+  if (!invite) {
+    throw httpError(400, 'This invitation link has already been used or is invalid. Ask an administrator for a new invite link.');
+  }
+  if (invite.status === 'Active') {
+    throw httpError(409, 'This faculty invitation has already been accepted. Sign in with your email and password.');
+  }
+  if (invite.status !== 'Pending' || !invite.not_expired) {
+    throw httpError(400, 'This invitation link has expired. Ask an administrator to click Resend Invite.');
+  }
+  res.json({
+    invite: {
+      email: invite.email,
+      full_name: invite.full_name,
+      college_id: invite.college_id,
+      college_name: invite.college_name,
+    },
+  });
+}));
+
+app.post('/api/auth/accept-invite', authLimiter, asyncRoute(async (req, res) => {
+  const token = String(req.body?.token || '').trim();
+  if (token.length < 32 || token.length > 128) {
+    throw httpError(400, 'Invalid faculty invitation token.');
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query('BEGIN');
+    const { rows: tokenRows } = await client.query(
+      `SELECT t.id AS token_id, t.expires_at > NOW() AS not_expired,
+              p.id AS profile_id, p.email, p.full_name, p.role, p.college_id, p.status, p.auth_user_id
+         FROM email_tokens t
+         JOIN profiles p ON p.id = t.profile_id
+        WHERE t.token_hash = $1 AND t.purpose = 'invite'
+        FOR UPDATE OF t, p`,
+      [sha256(token)],
+    );
+
+    const record = tokenRows[0];
+    if (!record || record.role !== 'faculty') {
+      throw httpError(400, 'This invitation link is invalid or was already used.');
+    }
+    if (!record.not_expired) {
+      throw httpError(400, 'This invitation link has expired. Ask your administrator to resend the invitation.');
+    }
+    if (record.status === 'Suspended') {
+      throw httpError(403, 'This account is suspended. Contact your administrator.');
+    }
+
+    const { rows: authRows } = await client.query(
+      `SELECT id, email, "emailVerified"
+         FROM neon_auth."user"
+        WHERE LOWER(email) = LOWER($1)
+        ORDER BY "createdAt" DESC
+        LIMIT 1
+        FOR UPDATE`,
+      [record.email],
+    );
+
+    const authUser = authRows[0];
+    if (!authUser) {
+      throw httpError(400, 'Complete setting your password before activating this faculty invitation.');
+    }
+
+    if (!authUser.emailVerified) {
+      await client.query(
+        'UPDATE neon_auth."user" SET "emailVerified" = TRUE WHERE id = $1',
+        [authUser.id],
+      );
+    }
+
+    const { rows: updatedRows } = await client.query(
+      `UPDATE profiles
+          SET auth_user_id = $1,
+              email_verified_at = COALESCE(email_verified_at, NOW()),
+              status = 'Active'
+        WHERE id = $2
+        RETURNING id, email, full_name, role, college_id, department, status, email_verified_at`,
+      [authUser.id, record.profile_id],
+    );
+
+    await client.query(
+      "DELETE FROM email_tokens WHERE profile_id = $1 AND purpose = 'invite'",
+      [record.profile_id],
+    );
+
+    await client.query('COMMIT');
+    res.json({ data: { accepted: true, user: safeUser(updatedRows[0]) }, error: null });
+  } catch (error) {
+    await client.query('ROLLBACK');
+    throw error;
+  } finally {
+    client.release();
+  }
 }));
 
 app.post('/api/auth/profile', authLimiter, authOptional, asyncRoute(async (req, res) => {
@@ -2123,12 +2230,112 @@ app.get('/api/admin/mail-status', authOptional, loadAuthenticatedProfile, requir
   res.json({
     data: {
       smtpConfigured: isSmtpConfigured(),
+      smtpHost: activeSmtpConfig?.host || '',
+      smtpPort: activeSmtpConfig?.port || 587,
+      smtpUser: activeSmtpConfig?.user || '',
+      smtpFrom: activeSmtpConfig?.from || '',
       inAppInboxEnabled: true,
       lanUrls: lanIps.map((ip) => `http://${ip}${portSuffix}`),
     },
     error: null,
   });
 });
+
+function persistSmtpEnvLocal({ host, port, user, pass, from }) {
+  const envPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.env.local');
+  const existing = fs.existsSync(envPath) ? fs.readFileSync(envPath, 'utf8') : '';
+  const updates = new Map([
+    ['SMTP_HOST', host],
+    ['SMTP_PORT', String(port)],
+    ['SMTP_USER', user],
+    ['SMTP_PASSWORD', pass],
+    ['SMTP_FROM', from],
+  ]);
+  const lines = existing ? existing.split(/\r?\n/) : [];
+  const seen = new Set();
+  const nextLines = lines.map((line) => {
+    const eq = line.indexOf('=');
+    if (eq > 0 && !line.trimStart().startsWith('#')) {
+      const key = line.slice(0, eq).trim();
+      if (updates.has(key)) {
+        seen.add(key);
+        return `${key}=${updates.get(key)}`;
+      }
+    }
+    return line;
+  });
+  for (const [key, value] of updates.entries()) {
+    if (!seen.has(key)) {
+      if (nextLines.length && nextLines[nextLines.length - 1] !== '') nextLines.push('');
+      nextLines.push(`${key}=${value}`);
+    }
+  }
+  fs.writeFileSync(envPath, `${nextLines.join('\n').replace(/\n+$/, '')}\n`, 'utf8');
+}
+
+app.post('/api/admin/smtp-config', authOptional, loadAuthenticatedProfile, requireAuth, requireRole('admin'), asyncRoute(async (req, res) => {
+  const host = String(req.body?.host || 'smtp.gmail.com').trim();
+  const portNum = Number(req.body?.port || 587);
+  const userEmail = String(req.body?.user || '').trim();
+  const submittedPassword = String(req.body?.password || '').trim();
+  const password = submittedPassword || activeSmtpConfig?.pass || process.env.SMTP_PASSWORD || '';
+  const fromAddress = String(req.body?.from || userEmail).trim();
+  const testRecipient = String(req.body?.testRecipient || '').trim();
+
+  if (!host || !userEmail || !password) {
+    throw httpError(400, 'Enter SMTP host, email address, and SMTP / Gmail App Password.');
+  }
+  if (!Number.isInteger(portNum) || portNum < 1 || portNum > 65535) {
+    throw httpError(400, 'Enter a valid SMTP port (e.g. 587 or 465).');
+  }
+
+  const nextConfig = { host, port: portNum, user: userEmail, pass: password, from: fromAddress };
+  const candidateMailer = buildMailerTransport(nextConfig);
+  try {
+    await candidateMailer.verify();
+  } catch (verifyErr) {
+    throw httpError(422, `SMTP login failed: ${verifyErr.message || 'Check host, port, and App Password.'}`);
+  }
+
+  if (testRecipient) {
+    await candidateMailer.sendMail({
+      from: fromAddress,
+      to: testRecipient,
+      subject: 'ProjectVault Direct Email Test Successful',
+      text: 'Your ProjectVault SMTP configuration is active and ready to send faculty invitations and student notices directly.',
+    });
+  }
+
+  activeSmtpConfig = nextConfig;
+  activeMailer = candidateMailer;
+  process.env.SMTP_HOST = host;
+  process.env.SMTP_PORT = String(portNum);
+  process.env.SMTP_USER = userEmail;
+  process.env.SMTP_PASSWORD = password;
+  process.env.SMTP_FROM = fromAddress;
+
+  if (development) {
+    try {
+      persistSmtpEnvLocal(nextConfig);
+    } catch (fsErr) {
+      console.warn('Could not persist SMTP settings to .env.local:', fsErr.message);
+    }
+  }
+
+  res.json({
+    data: {
+      smtpConfigured: true,
+      smtpHost: host,
+      smtpPort: portNum,
+      smtpUser: userEmail,
+      smtpFrom: fromAddress,
+      message: testRecipient
+        ? `SMTP connected and a verification email was sent to ${testRecipient}.`
+        : 'SMTP connected and enabled for direct email delivery.',
+    },
+    error: null,
+  });
+}));
 
 app.post('/api/admin/faculty', authOptional, loadAuthenticatedProfile, requireAuth, requireRole('admin'), authLimiter, asyncRoute(async (req, res) => {
   const fullName = String(req.body?.full_name || '').trim();
@@ -2186,7 +2393,7 @@ app.post('/api/admin/faculty', authOptional, loadAuthenticatedProfile, requireAu
     token = makeOneTimeToken();
     await client.query(
       `INSERT INTO email_tokens (profile_id, token_hash, purpose, expires_at)
-       VALUES ($1, $2, 'invite', NOW() + INTERVAL '24 hours')`,
+       VALUES ($1, $2, 'invite', NOW() + INTERVAL '7 days')`,
       [profile.id, sha256(token)],
     );
     await client.query('COMMIT');
@@ -2201,7 +2408,7 @@ app.post('/api/admin/faculty', authOptional, loadAuthenticatedProfile, requireAu
   const { inviteUrl, mobileInviteUrl, preferredShareUrl } = resolveInviteUrls(req, token);
   const collegeName = college.rows[0].college_name;
   const subject = 'Your ProjectVault Faculty Invitation';
-  const text = `Hello ${fullName},\n\nYou have been invited to join ${collegeName} on ProjectVault as a Faculty Guide.\n\nAccept your invitation within 24 hours and set up your account here:\n${preferredShareUrl}\n\nRegards,\n${req.user.full_name || 'ProjectVault Administrator'}`;
+  const text = `Hello ${fullName},\n\nYou have been invited to join ${collegeName} on ProjectVault as a Faculty Guide.\n\nAccept your invitation and set up your faculty account here:\n${preferredShareUrl}\n\nRegards,\n${req.user.full_name || 'ProjectVault Administrator'}`;
   const html = `<p>Hello <strong>${fullName.replace(/</g, '&lt;')}</strong>,</p><p>You have been invited to join <strong>${collegeName.replace(/</g, '&lt;')}</strong> on ProjectVault as a Faculty Guide.</p><p>Accept your invitation within 24 hours and create your account:</p><p><a href="${preferredShareUrl}">Accept Faculty Invitation</a></p>`;
 
   const delivery = await deliverMailAndInbox({
@@ -2262,7 +2469,7 @@ app.post('/api/admin/faculty/:profileId/resend-invite', authOptional, loadAuthen
     token = makeOneTimeToken();
     await client.query(
       `INSERT INTO email_tokens (profile_id, token_hash, purpose, expires_at)
-       VALUES ($1, $2, 'invite', NOW() + INTERVAL '24 hours')`,
+       VALUES ($1, $2, 'invite', NOW() + INTERVAL '7 days')`,
       [profile.id, sha256(token)],
     );
     await client.query('COMMIT');

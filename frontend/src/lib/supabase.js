@@ -330,6 +330,18 @@ export const supabase = {
         return { data: null, error };
       }
     },
+    async acceptInvite(token) {
+      try {
+        const payload = await request('/auth/accept-invite', {
+          method: 'POST',
+          body: { token },
+          token: null,
+        });
+        return { data: payload.data, error: null };
+      } catch (error) {
+        return { data: null, error };
+      }
+    },
   },
   functions: {
     async invoke(name, { body } = {}) {
@@ -381,6 +393,17 @@ export const supabase = {
     async getMailStatus() {
       try {
         const payload = await request('/admin/mail-status');
+        return { data: payload.data, error: null };
+      } catch (error) {
+        return { data: null, error };
+      }
+    },
+    async configureSmtp(config) {
+      try {
+        const payload = await request('/admin/smtp-config', {
+          method: 'POST',
+          body: config,
+        });
         return { data: payload.data, error: null };
       } catch (error) {
         return { data: null, error };

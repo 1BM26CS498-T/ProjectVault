@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react';
 import { supabase, isApiConfigured } from '../lib/supabase.js';
-import { authClient, isNeonAuthConfigured } from '../lib/neonAuth.js';
+import { authClient, clearFallbackJwt, isNeonAuthConfigured } from '../lib/neonAuth.js';
 import { useAuth } from '../context/AuthContext.jsx';
 import PageBanner from '../components/PageBanner.jsx';
 import { EyeIcon } from '../components/Icons.jsx';
@@ -17,11 +17,11 @@ function readInviteToken() {
     new URLSearchParams(hashQuery).get('invite')
     || new URLSearchParams(window.location.search).get('invite')
     || ''
-  );
+  ).trim();
 }
 
 export default function RegisterPage({ navigate }) {
-  const { setUser } = useAuth();
+  const { user: currentUser, setUser } = useAuth();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -39,7 +39,13 @@ export default function RegisterPage({ navigate }) {
   const [otpCode, setOtpCode] = useState('');
   const [otpBusy, setOtpBusy] = useState(false);
   const [resendBusy, setResendBusy] = useState(false);
-  const inviteToken = readInviteToken();
+  const [inviteToken, setInviteToken] = useState(() => readInviteToken());
+
+  useEffect(() => {
+    const syncInviteToken = () => setInviteToken(readInviteToken());
+    window.addEventListener('hashchange', syncInviteToken);
+    return () => window.removeEventListener('hashchange', syncInviteToken);
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -74,7 +80,11 @@ export default function RegisterPage({ navigate }) {
       if (queryError) {
         setError('Could not load colleges: ' + queryError.message);
       } else {
-        setColleges(data || []);
+        const rows = data || [];
+        setColleges(rows);
+        if (rows.length === 1 && !inviteToken) {
+          setCollegeId(String(rows[0].id));
+        }
       }
 
       setLoadingColleges(false);
@@ -112,6 +122,69 @@ export default function RegisterPage({ navigate }) {
 
     try {
       const cleanEmail = email.trim().toLowerCase();
+
+      if (invitation && inviteToken) {
+        // Clear any existing signed-in browser session (e.g. Admin testing on same PC)
+        if (currentUser) {
+          clearFallbackJwt();
+          await authClient.signOut().catch(() => {});
+          setUser(null);
+        }
+
+        const signup = await authClient.signUp.email({
+          email: cleanEmail,
+          password,
+          name: fullName.trim(),
+        });
+
+        if (signup.error) {
+          const msg = String(signup.error.message || '');
+          const alreadyExists = signup.error.code === 'USER_ALREADY_EXISTS' || /already exists/i.test(msg);
+          if (!alreadyExists) {
+            throw signup.error;
+          }
+          // If Neon Auth account already exists from an earlier attempt, verify password cleanly
+          const existingLogin = await authClient.signIn.email({
+            email: cleanEmail,
+            password,
+          });
+          if (existingLogin.error) {
+            const loginErrMsg = String(existingLogin.error.message || '');
+            if (/not verified|verify/i.test(loginErrMsg)) {
+              // Still unverified — acceptInvite will verify it below, then check password on sign-in
+            } else {
+              throw new Error(
+                'An authentication account already exists for this email. Enter that password (or use Forgot Password on Sign In) to accept this invitation.',
+              );
+            }
+          }
+        }
+
+        const { error: acceptError } = await supabase.auth.acceptInvite(inviteToken);
+        if (acceptError) throw acceptError;
+
+        const loginResult = await authClient.signIn.email({
+          email: cleanEmail,
+          password,
+        });
+        if (loginResult.error) throw loginResult.error;
+
+        const { data: profile, error: profileError } = await supabase.auth.getProjectVaultProfile();
+        if (profileError) throw profileError;
+
+        if (profile && ['student', 'faculty', 'admin'].includes(profile.role)) {
+          setUser({
+            ...profile,
+            name: profile.full_name,
+            full_name: profile.full_name,
+            collegeId: profile.college_id,
+            email: profile.email,
+          });
+          navigate(dashboardForRole[profile.role] || 'faculty-dashboard');
+          return;
+        }
+      }
+
       if (!invitation) {
         const { error: registrationError } = await supabase.auth.prepareRegistration({
           email: cleanEmail,
@@ -134,11 +207,9 @@ export default function RegisterPage({ navigate }) {
 
       setShowOtpStep(true);
       setMessage(
-        invitation
-          ? 'Your invitation account was created! Check your email for the verification code and enter it below to activate your Faculty workspace immediately.'
-          : accountType === 'faculty'
-            ? 'Check your inbox and spam folder for a verification code and enter it below. Faculty access activates once an administrator approves your account.'
-            : 'Check your inbox and spam folder for a verification code and enter it below to activate your Student workspace.',
+        accountType === 'faculty'
+          ? 'Check your inbox and spam folder for a verification code and enter it below. Faculty access activates once an administrator approves your account.'
+          : 'Check your inbox and spam folder for a verification code and enter it below to activate your Student workspace.',
       );
     } catch (err) {
       setError(err.message || 'Unable to create your account.');
@@ -490,7 +561,7 @@ export default function RegisterPage({ navigate }) {
 
             <p className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 text-xs leading-5 text-slate-600">
               {invitation
-                ? 'Because an administrator invited you, your faculty workspace activates automatically as soon as you verify your email code.'
+                ? 'Because an administrator invited you, setting your password accepts the invitation and activates your Faculty Dashboard immediately without extra approval.'
                 : 'Self-registered faculty accounts remain pending until an administrator approves them. Admin accounts can only be initialized through the configured administrator setup.'}
             </p>
 

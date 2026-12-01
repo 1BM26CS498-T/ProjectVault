@@ -3,7 +3,6 @@ import { useAuth } from '../context/AuthContext.jsx';
 import { supabase } from '../lib/supabase.js';
 import {
   DEMO_VIDEO_MAX_BYTES,
-  PROJECT_FILES_BUCKET,
   REPORT_MAX_BYTES,
   removeSubmissionFiles,
   uploadSubmissionFiles,
