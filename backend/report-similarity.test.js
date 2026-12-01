@@ -46,7 +46,7 @@ test('does not match completely different content', () => {
   assert.equal(result.submissionBlocked, false);
 });
 
-test('blocks submission when similarity exceeds 90 percent', () => {
+test('blocks submission when similarity exceeds 80 percent', () => {
   const result = compareReportAgainstSources(reportText, [
     {
       sourceType: 'college_project',
@@ -56,7 +56,7 @@ test('blocks submission when similarity exceeds 90 percent', () => {
     },
   ]);
 
-  assert.ok(result.overallSimilarity > 90);
+  assert.ok(result.overallSimilarity > 80);
   assert.equal(result.submissionBlocked, true);
 });
 

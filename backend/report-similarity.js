@@ -132,7 +132,7 @@ export function compareReportAgainstSources(submittedText, sources) {
 
   return {
     overallSimilarity: Number(overallSimilarity.toFixed(2)),
-    submissionBlocked: overallSimilarity > 90,
+    submissionBlocked: overallSimilarity > 80,
     matches,
   };
 }

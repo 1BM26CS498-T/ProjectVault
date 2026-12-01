@@ -112,9 +112,9 @@ function extractComparableSourceText(source) {
 
 export function classifySimilarityBand(score) {
   const value = Number(score || 0);
-  if (value > 90) return 'blocked_over_90';
-  if (value >= 85) return 'warning_85_90';
-  return 'clear_under_85';
+  if (value > 80) return 'blocked_over_80';
+  if (value >= 70) return 'warning_70_80';
+  return 'clear_under_70';
 }
 
 export function compareProposalAgainstSource(proposal, source, options = {}) {
@@ -195,7 +195,7 @@ export function compareProposalAgainstSource(proposal, source, options = {}) {
   if (codeComparison.comparedWithSourceCode && typeof codeComparison.codeSimilarityPercentage === 'number') {
     const codePct = codeComparison.codeSimilarityPercentage;
     const blended = textSimilarityPercentage * 0.6 + codePct * 0.4;
-    combined = codePct >= 85
+    combined = codePct >= 80
       ? Math.max(codePct, textSimilarityPercentage, blended)
       : Math.max(textSimilarityPercentage * 0.85, blended);
   }
@@ -464,8 +464,8 @@ export function evaluateThreeScopeSimilarity({
 
   return {
     overallSimilarity,
-    submissionBlocked: overallSimilarity > 90,
-    needsTeacherApproval: overallSimilarity >= 85 && overallSimilarity <= 90,
+    submissionBlocked: overallSimilarity > 80,
+    needsTeacherApproval: overallSimilarity >= 70 && overallSimilarity <= 80,
     reviewBand,
     topMatch,
     proposalFeatures: ownFeatureSummary.proposalFeatures,

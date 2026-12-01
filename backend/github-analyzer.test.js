@@ -178,14 +178,14 @@ test('evaluateThreeScopeSimilarity flags copied GitHub source code >90% even whe
     },
   });
 
-  assert.ok(res.overallSimilarity > 90);
+  assert.ok(res.overallSimilarity > 80);
   assert.equal(res.submissionBlocked, true);
-  assert.equal(res.reviewBand, 'blocked_over_90');
+  assert.equal(res.reviewBand, 'blocked_over_80');
   assert.ok(res.topMatch.codeComparison.comparedWithSourceCode);
   assert.ok(res.topMatch.codeComparison.codeSimilarityPercentage >= 95);
   assert.ok(res.topMatch.featureComparison.proposalOnlyFeatures.some((f) => /Teacher review notes/i.test(f.label)));
 
-  assert.equal(classifySimilarityBand(87.5), 'warning_85_90');
-  assert.equal(classifySimilarityBand(91.2), 'blocked_over_90');
-  assert.equal(classifySimilarityBand(62), 'clear_under_85');
+  assert.equal(classifySimilarityBand(76.5), 'warning_70_80');
+  assert.equal(classifySimilarityBand(81.2), 'blocked_over_80');
+  assert.equal(classifySimilarityBand(62), 'clear_under_70');
 });

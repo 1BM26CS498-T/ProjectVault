@@ -30,13 +30,13 @@ const SCOPE_META = [
 ];
 
 function scoreTone(score) {
-  if (score > 90) {
+  if (score > 80) {
     return {
       pill: 'border-rose-200 bg-rose-50 text-rose-800',
       bar: 'bg-rose-500',
     };
   }
-  if (score > 50) {
+  if (score >= 70) {
     return {
       pill: 'border-sand-200 bg-sand-50 text-sand-800',
       bar: 'bg-sand-500',
@@ -109,6 +109,7 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
     try {
       const proposal = {
         projectId: draftProposal.projectId,
+        college_id: draftProposal.collegeId,
         title: draftProposal.title,
         description: [draftProposal.problem, draftProposal.solution].filter(Boolean).join(' '),
         features: draftProposal.features,
@@ -635,18 +636,18 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
 
         {submissionBlocked && (
           <div className="pv-alert-error mb-4">
-            <p className="font-bold">Submission Blocked (&gt;90%)</p>
+            <p className="font-bold">Submission Blocked (&gt;80%)</p>
             <p className="mt-1 text-sm">
-              The highest similarity across the three checks is {overallSimilarity}%, which exceeds the permitted 90% limit. Please refine your proposal and GitHub features before continuing.
+              The highest similarity across the three checks is {overallSimilarity}%, which exceeds the permitted 80% limit. Please refine your proposal and GitHub features before continuing.
             </p>
           </div>
         )}
 
-        {!submissionBlocked && overallSimilarity >= 85 && (
+        {!submissionBlocked && overallSimilarity >= 70 && (
           <div className="pv-alert-warn mb-4">
-            <p className="font-bold">85%–90% Similarity Warning · Needs Teacher Approval</p>
+            <p className="font-bold">70%–80% Similarity Warning · Needs Teacher Approval</p>
             <p className="mt-1 text-sm">
-              Peak similarity is {overallSimilarity}%. Because it is 90% or below, your submission is forwarded to your faculty guide for approval and publication after reviewing the feature differences above.
+              Peak similarity is {overallSimilarity}%. Because it is 80% or below, your submission is forwarded to your faculty guide for approval and publication after reviewing the feature differences above.
             </p>
           </div>
         )}

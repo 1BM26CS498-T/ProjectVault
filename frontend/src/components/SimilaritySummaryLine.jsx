@@ -1,17 +1,17 @@
 function bandStyle(score) {
   const value = Number(score || 0);
-  if (value > 90) {
+  if (value > 80) {
     return {
       wrapper: 'border-rose-200 bg-rose-50/80 text-rose-900',
       badge: 'bg-rose-600 text-white',
-      label: 'Blocked (>90%)',
+      label: 'Blocked (>80%)',
     };
   }
-  if (value >= 85) {
+  if (value >= 70) {
     return {
       wrapper: 'border-sand-300 bg-sand-50 text-sand-900',
       badge: 'bg-sand-600 text-white',
-      label: 'Teacher Review (85–90%)',
+      label: 'Teacher Review (70–80%)',
     };
   }
   if (value >= 50) {

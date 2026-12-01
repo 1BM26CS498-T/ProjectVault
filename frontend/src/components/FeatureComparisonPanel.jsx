@@ -17,31 +17,31 @@ function sourceTagClass(source) {
 
 function BandBanner({ overallSimilarity, topMatchTitle, checkKind }) {
   const score = Number(overallSimilarity || 0);
-  if (score > 90) {
+  if (score > 80) {
     return (
       <div className="pv-alert-error flex flex-wrap items-start gap-3">
         <ShieldIcon className="mt-0.5 h-5 w-5 shrink-0 text-rose-700" />
         <div className="min-w-0 flex-1">
           <p className="text-sm font-extrabold">
-            Blocked Above 90% ({score}% peak similarity{topMatchTitle ? ` with "${topMatchTitle}"` : ''})
+            Blocked Above 80% ({score}% peak similarity{topMatchTitle ? ` with "${topMatchTitle}"` : ''})
           </p>
           <p className="mt-0.5 text-xs leading-5">
-            Automatic submission is blocked because similarity exceeds 90%. Revise or add original features and source code before submitting.
+            Automatic submission is blocked because GitHub code, report, or proposal similarity exceeds 80%. Revise or add original features and source code before submitting.
           </p>
         </div>
       </div>
     );
   }
-  if (score >= 85) {
+  if (score >= 70) {
     return (
       <div className="pv-alert-warn flex flex-wrap items-start gap-3">
         <ShieldIcon className="mt-0.5 h-5 w-5 shrink-0 text-sand-800" />
         <div className="min-w-0 flex-1">
           <p className="text-sm font-extrabold">
-            85%–90% Similarity Zone ({score}%{topMatchTitle ? ` with "${topMatchTitle}"` : ''}) · Teacher Approval Required
+            70%–80% Similarity Zone ({score}%{topMatchTitle ? ` with "${topMatchTitle}"` : ''}) · Teacher Approval Required
           </p>
           <p className="mt-0.5 text-xs leading-5">
-            Similarity is between 85% and 90%. Inspect the GitHub source code and unique features below — once teachers approve and verify this project, it will be published.
+            Similarity is between 70% and 80%. Inspect the GitHub source code and unique features below — once teachers approve and verify this project, it will be published.
           </p>
         </div>
       </div>
@@ -52,7 +52,7 @@ function BandBanner({ overallSimilarity, topMatchTitle, checkKind }) {
       <CheckBadgeIcon className="mt-0.5 h-5 w-5 shrink-0 text-sage-700" />
       <div className="min-w-0 flex-1">
         <p className="text-sm font-extrabold">
-          Under 85% Similarity ({score}%{topMatchTitle ? ` peak match with "${topMatchTitle}"` : ''})
+          Under 80% Limit ({score}%{topMatchTitle ? ` peak match with "${topMatchTitle}"` : ''})
         </p>
         <p className="mt-0.5 text-xs leading-5">
           Within acceptable originality guidelines ({checkKind === 'final' ? 'report, GitHub code & features checked' : 'proposal, GitHub code & features checked'}). Teachers can approve and publish directly after review.

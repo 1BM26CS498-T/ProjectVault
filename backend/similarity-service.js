@@ -108,7 +108,7 @@ export async function saveSimilarityCheck(
     reportSimilarity: result.reportSimilarity ?? null,
     codeSimilarity: topCodeSimilarity,
     submissionBlocked: Boolean(result.submissionBlocked),
-    needsTeacherApproval: overallSimilarity >= 85 && overallSimilarity <= 90,
+    needsTeacherApproval: overallSimilarity >= 70 && overallSimilarity <= 80,
     reviewBand,
     checkKind: result.checkKind || 'proposal',
     checkedAt: new Date().toISOString(),
@@ -240,7 +240,7 @@ async function fetchCandidateGithubSnapshots({ proposal, dbProjects, worldwideRe
       return { project: p, quickScore: quick.similarityPercentage, normUrl: normalizeGithubRepoUrl(p.github_url) };
     })
     .sort((a, b) => b.quickScore - a.quickScore)
-    .slice(0, 6);
+    .slice(0, 8);
 
   for (const item of dbWithGithub) {
     if (item.normUrl && !urlsToFetch.has(item.normUrl)) {
@@ -248,8 +248,8 @@ async function fetchCandidateGithubSnapshots({ proposal, dbProjects, worldwideRe
     }
   }
 
-  // Pick top 4 worldwide GitHub search results for deeper source-code inspection
-  for (const repo of (worldwideRepos || []).slice(0, 4)) {
+  // Pick top 6 worldwide GitHub search results for deeper source-code inspection
+  for (const repo of (worldwideRepos || []).slice(0, 6)) {
     const normUrl = normalizeGithubRepoUrl(repo.url);
     if (normUrl && !urlsToFetch.has(normUrl)) {
       urlsToFetch.set(normUrl, normUrl);
@@ -484,7 +484,7 @@ export async function runFinalSubmissionSimilarity({
       mergedMatches[0]?.similarityPercentage || 0,
     ).toFixed(2),
   );
-  const submissionBlocked = overallSimilarity > 90;
+  const submissionBlocked = overallSimilarity > 80;
   const reviewBand = classifySimilarityBand(overallSimilarity);
 
   const finalResult = {
@@ -496,7 +496,7 @@ export async function runFinalSubmissionSimilarity({
       ? mergedMatches[0].codeComparison.codeSimilarityPercentage
       : codeEvaluation.result.codeSimilarity,
     submissionBlocked,
-    needsTeacherApproval: overallSimilarity >= 85 && overallSimilarity <= 90,
+    needsTeacherApproval: overallSimilarity >= 70 && overallSimilarity <= 80,
     reviewBand,
     topMatch: mergedMatches[0] || null,
     matches: mergedMatches,
@@ -566,7 +566,7 @@ export async function getSimilaritySummaries({ pool, projectIds, user }) {
       reportSimilarity: row.report_similarity !== null ? Number(row.report_similarity) : null,
       reviewBand: row.review_band || classifySimilarityBand(overallSimilarity),
       submissionBlocked: Boolean(row.submission_blocked),
-      needsTeacherApproval: overallSimilarity >= 85 && overallSimilarity <= 90,
+      needsTeacherApproval: overallSimilarity >= 70 && overallSimilarity <= 80,
       checkKind: row.check_kind || 'report',
       checkedAt: row.checked_at,
       topMatchProjectId: row.top_match_project_id || null,
@@ -641,7 +641,7 @@ export async function getProjectSimilarityDetails({ pool, projectId, user }) {
     reportSimilarity: null,
     submissionBlocked: false,
     needsTeacherApproval: false,
-    reviewBand: 'clear_under_85',
+    reviewBand: 'clear_under_70',
     checkKind: null,
     checkedAt: null,
     proposalFeatures: standalone.proposalFeatures,

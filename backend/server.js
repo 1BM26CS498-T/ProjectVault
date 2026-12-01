@@ -1228,8 +1228,8 @@ function accessWhere(table, user, values) {
   if (!user) throw httpError(401, 'Sign in to access this resource.');
   if (user.role === 'admin') return null;
   if (table === 'profiles') {
-    values.push(user.id, user.college_id);
-    return `(id = $${values.length - 1} OR (role = 'faculty' AND college_id = $${values.length}::bigint))`;
+    values.push(user.id);
+    return `(id = ${values.length} OR (role = 'faculty' AND status = 'Active'))`;
   }
   if (table === 'project_team_members') {
     values.push(user.id);
@@ -1385,21 +1385,26 @@ app.post('/api/data', authOptional, loadAuthenticatedProfile, asyncRoute(async (
         if (Object.keys(row).some((column) => !allowedFields.has(column))) {
           throw httpError(400, 'The proposal includes unsupported fields.');
         }
-        if (Number(row.college_id) !== Number(req.user.college_id)) {
-          throw httpError(403, 'Projects must belong to your college.');
+        const selectedCollegeId = Number(row.college_id || req.user.college_id);
+        if (!Number.isSafeInteger(selectedCollegeId) || selectedCollegeId < 1) {
+          throw httpError(400, 'Select a valid college for your project.');
+        }
+        const collegeExists = await pool.query('SELECT id FROM colleges WHERE id = $1', [selectedCollegeId]);
+        if (!collegeExists.rowCount) {
+          throw httpError(400, 'The selected college is not available.');
         }
         row.github_url = validateWebUrl(row.github_url, 'Repository link');
         row.demo_url = validateWebUrl(row.demo_url, 'Demo link');
         const guide = await pool.query(
           `SELECT id, full_name FROM profiles
-            WHERE id = $1 AND role = 'faculty' AND college_id = $2 AND status = 'Active'`,
-          [row.faculty_guide_id, req.user.college_id],
+            WHERE id = $1 AND role = 'faculty' AND status = 'Active'`,
+          [row.faculty_guide_id],
         );
-        if (!guide.rowCount) throw httpError(400, 'Choose an active faculty guide from your college.');
+        if (!guide.rowCount) throw httpError(400, 'Choose an active faculty guide.');
         row.student_id = req.user.id;
         row.student_name = req.user.full_name;
         row.faculty_guide_name = guide.rows[0].full_name;
-        row.college_id = req.user.college_id;
+        row.college_id = selectedCollegeId;
         row.status = 'pending';
         row.faculty_feedback = null;
         row.report_path = null;
@@ -1661,7 +1666,7 @@ app.post(
     const { result } = await runProposalAndGithubSimilarity({
       pool,
       proposal,
-      studentCollegeId: req.user.college_id,
+      studentCollegeId: Number(req.body?.college_id) || req.user.college_id,
       referenceOwnerId: req.user.id,
       excludeProjectId: validProjectId,
       fetchWorldwideGithubMatches,
@@ -1855,19 +1860,19 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
       blocked: similarityResult.submissionBlocked,
     });
 
-    // Commit the similarity result even when submission is blocked (>90%).
+    // Commit the similarity result even when submission is blocked (>80%).
     if (similarityResult.submissionBlocked) {
       await client.query('COMMIT');
       transactionOpen = false;
 
       throw httpError(
         409,
-        `Final submission blocked. Combined report & GitHub code similarity is ${similarityResult.overallSimilarity}% (matched "${similarityResult.topMatch?.sourceTitle || 'existing project'}"), which exceeds the 90% limit. Review the feature comparison and refine your submission.`,
+        `Final submission blocked. Combined report & GitHub code similarity is ${similarityResult.overallSimilarity}% (matched "${similarityResult.topMatch?.sourceTitle || 'existing project'}"), which exceeds the 80% limit. Review the feature comparison and refine your submission.`,
         'similarity_threshold_exceeded',
       );
     }
 
-    // Only submit when similarity is 90% or lower (85%-90% proceeds for teacher approval & publication).
+    // Only submit when similarity is 80% or lower (70%-80% proceeds for teacher approval & publication).
     await client.query(
       `UPDATE projects
           SET demo_url = $1,

@@ -118,7 +118,7 @@ test('checks saved GitHub online references accurately even with large source co
   assert.ok(result.scopes.worldwide.matches[0].similarityPercentage >= 15);
 });
 
-test('flags identical proposal at > 90% and blocks submission', () => {
+test('flags identical proposal at > 80% and blocks submission', () => {
   const result = evaluateThreeScopeSimilarity({
     proposal: baseProposal,
     studentCollegeId: 1,
@@ -136,7 +136,7 @@ test('flags identical proposal at > 90% and blocks submission', () => {
     ],
   });
 
-  assert.ok(result.overallSimilarity > 90);
+  assert.ok(result.overallSimilarity > 80);
   assert.equal(result.submissionBlocked, true);
 });
 

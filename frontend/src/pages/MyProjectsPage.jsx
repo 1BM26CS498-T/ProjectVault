@@ -227,7 +227,7 @@ export default function MyProjectsPage({ navigate }) {
 
       const simPct = finalSubmissionData?.overallSimilarity ?? 0;
       const teacherNote = finalSubmissionData?.needsTeacherApproval
-        ? ` Combined similarity is ${simPct}% (85–90% range) — sent for teacher approval & publication.`
+        ? ` Combined similarity is ${simPct}% (70–80% range) — sent for teacher approval & publication.`
         : ` Combined report & GitHub code similarity: ${simPct}%.`;
       setUploadMessage(`Final report and demo submitted for faculty verification.${teacherNote}`);
     } catch (submitError) {

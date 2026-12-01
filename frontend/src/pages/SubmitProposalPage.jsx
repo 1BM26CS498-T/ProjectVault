@@ -12,6 +12,8 @@ import PageBanner from '../components/PageBanner.jsx';
 export default function SubmitProposalPage({ setDraftProposal, navigate }) {
   const { user } = useAuth();
 
+  const [colleges, setColleges] = useState([]);
+  const [loadingColleges, setLoadingColleges] = useState(true);
   const [faculty, setFaculty] = useState([]);
   const [loadingFaculty, setLoadingFaculty] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -24,6 +26,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
 
   const [form, setForm] = useState({
     title: '',
+    collegeId: '',
     problem: '',
     solution: '',
     features: '',
@@ -37,38 +40,51 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
   });
 
   useEffect(() => {
-    async function loadFaculty() {
+    async function loadCollegesAndFaculty() {
       if (!user?.id || !supabase) {
         setError('The ProjectVault API is unavailable or you are not logged in.');
+        setLoadingColleges(false);
         setLoadingFaculty(false);
         return;
       }
 
       try {
-        const { data, error: profileError } = await supabase
-          .from('profiles')
-          .select('id, full_name, college_id')
-          .eq('role', 'faculty')
-          .eq('college_id', user.collegeId);
+        const [collegesRes, facultyRes] = await Promise.all([
+          supabase.from('colleges').select('id, college_name').order('college_name'),
+          supabase.from('profiles').select('id, full_name, college_id').eq('role', 'faculty'),
+        ]);
 
-        if (profileError) throw profileError;
+        if (collegesRes.error) throw collegesRes.error;
+        if (facultyRes.error) throw facultyRes.error;
 
-        setFaculty(data || []);
+        const collegeRows = collegesRes.data || [];
+        const facultyRows = facultyRes.data || [];
+        setColleges(collegeRows);
+        setFaculty(facultyRows);
 
-        if (data?.length) {
-          setForm((previous) => ({
-            ...previous,
-            guideId: previous.guideId || data[0].id,
-          }));
-        }
+        const defaultCollegeId = collegeRows.some((c) => String(c.id) === String(user.collegeId))
+          ? String(user.collegeId)
+          : collegeRows[0]
+            ? String(collegeRows[0].id)
+            : '';
+
+        const matchingFaculty = facultyRows.filter((m) => String(m.college_id) === String(defaultCollegeId));
+        const defaultGuideId = matchingFaculty[0]?.id || facultyRows[0]?.id || '';
+
+        setForm((previous) => ({
+          ...previous,
+          collegeId: previous.collegeId || defaultCollegeId,
+          guideId: previous.guideId || defaultGuideId,
+        }));
       } catch (err) {
-        setError(`Could not load faculty: ${err.message}`);
+        setError(`Could not load colleges or faculty: ${err.message}`);
       } finally {
+        setLoadingColleges(false);
         setLoadingFaculty(false);
       }
     }
 
-    loadFaculty();
+    loadCollegesAndFaculty();
   }, [user?.id, user?.collegeId]);
 
   if (!user || user.role !== 'student') {
@@ -190,9 +206,15 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
     let uploadedPaths = [];
 
     try {
+      const selectedCollege = colleges.find((c) => String(c.id) === String(form.collegeId));
+      const effectiveCollegeId = Number(form.collegeId || user.collegeId);
+      if (!selectedCollege || !effectiveCollegeId) {
+        throw new Error('Please select a college from the list.');
+      }
+
       const selectedFaculty = faculty.find((member) => member.id === form.guideId);
       if (!selectedFaculty) {
-        throw new Error('Please select a valid faculty member from your college.');
+        throw new Error('Please select an active faculty guide.');
       }
 
       const description = [
@@ -212,7 +234,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
         .from('projects')
         .insert({
           id: projectId,
-          college_id: user.collegeId,
+          college_id: effectiveCollegeId,
           title: form.title.trim(),
           description,
           features: form.features.trim(),
@@ -276,7 +298,8 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
         teamName: form.teamName.trim(),
         studentName: user.name,
         studentId: user.id,
-        college: user.college,
+        collegeId: effectiveCollegeId,
+        college: selectedCollege.college_name || user.college,
         projectId: project.id,
         facultyName: selectedFaculty.full_name,
         submittedInOneStep: true,
@@ -311,6 +334,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
 
   const requiredFields = [
     form.title,
+    form.collegeId,
     form.guideId,
     form.problem,
     form.solution,
@@ -374,6 +398,38 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
             />
           </div>
 
+          <div>
+            <label htmlFor="proposal-college" className="pv-label">
+              College ({colleges.length} available) *
+            </label>
+            <select
+              id="proposal-college"
+              name="collegeId"
+              value={form.collegeId}
+              onChange={(event) => {
+                const nextCollegeId = event.target.value;
+                const matchingFaculty = faculty.filter((m) => String(m.college_id) === String(nextCollegeId));
+                setForm((previous) => ({
+                  ...previous,
+                  collegeId: nextCollegeId,
+                  guideId: matchingFaculty[0]?.id || previous.guideId || faculty[0]?.id || '',
+                }));
+              }}
+              required
+              disabled={loadingColleges || colleges.length === 0}
+              className="pv-input"
+            >
+              <option value="">
+                {loadingColleges ? 'Loading colleges...' : 'Select college'}
+              </option>
+              {colleges.map((college) => (
+                <option key={college.id} value={String(college.id)}>
+                  {college.college_name}
+                </option>
+              ))}
+            </select>
+          </div>
+
           <div className="grid gap-4 md:grid-cols-2">
             <div>
               <label htmlFor="proposal-guide" className="pv-label">Faculty Guide *</label>
@@ -389,7 +445,10 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
                 <option value="">
                   {loadingFaculty ? 'Loading faculty...' : 'Select faculty'}
                 </option>
-                {faculty.map((member) => (
+                {(faculty.filter((m) => String(m.college_id) === String(form.collegeId)).length > 0
+                  ? faculty.filter((m) => String(m.college_id) === String(form.collegeId))
+                  : faculty
+                ).map((member) => (
                   <option key={member.id} value={member.id}>
                     {member.full_name}
                   </option>
@@ -510,7 +569,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
                 Report PDF/DOCX, Demo Video &amp; Live Demo Link *
               </p>
               <p className="mt-0.5 text-xs leading-5 text-slate-600">
-                Everything is submitted in a single step so your faculty guide can inspect your report, video, GitHub code, and similarity check right away. Submissions above 90% similarity are automatically blocked.
+                Everything is submitted in a single step so your faculty guide can inspect your report, video, GitHub code, and similarity check right away. Submissions above 80% similarity (including GitHub source code) are automatically blocked.
               </p>
             </div>
 
