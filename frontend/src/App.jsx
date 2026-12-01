@@ -47,8 +47,20 @@ const pageRoles = {
   admin: ['admin'],
 };
 
+function hasInviteTokenInUrl() {
+  const hashQuery = window.location.hash.split('?')[1] || '';
+  return Boolean(
+    new URLSearchParams(hashQuery).get('invite')
+    || new URLSearchParams(window.location.search).get('invite'),
+  );
+}
+
 function initialRoute() {
   const hashRaw = window.location.hash.slice(1);
+  const hashQuery = hashRaw.split('?')[1] || '';
+  if (new URLSearchParams(hashQuery).get('invite')) {
+    return { page: 'register', params: {} };
+  }
   const path = hashRaw.split('?')[0].replace(/^\/+/, '');
   if (path) {
     return { page: path, params: {} };
@@ -60,6 +72,10 @@ function initialRoute() {
   if (searchParams.get('token')) {
     return { page: 'reset-password', params: {} };
   }
+  const pathname = window.location.pathname.replace(/^\/+|\/+$/g, '');
+  if (pathname === 'register' || pathname === 'accept-invite') {
+    return { page: 'register', params: {} };
+  }
   return { page: 'landing', params: {} };
 }
 
@@ -69,7 +85,26 @@ function AppContent() {
   const { user, loading, logout } = useAuth();
 
   useEffect(() => {
+    const syncFromUrl = () => {
+      const next = initialRoute();
+      if (hasInviteTokenInUrl() || next.page !== 'landing' || window.location.hash) {
+        setRoute(next);
+      }
+    };
+    window.addEventListener('hashchange', syncFromUrl);
+    window.addEventListener('popstate', syncFromUrl);
+    return () => {
+      window.removeEventListener('hashchange', syncFromUrl);
+      window.removeEventListener('popstate', syncFromUrl);
+    };
+  }, []);
+
+  useEffect(() => {
     if (loading) return;
+
+    if (route.page === 'register' && hasInviteTokenInUrl()) {
+      return;
+    }
 
     if (user?.status === 'Pending' && (user.role !== 'faculty' || route.page !== 'pending-approval')) {
       navigate(user.role === 'faculty' ? 'pending-approval' : 'landing');
@@ -107,6 +142,9 @@ function AppContent() {
   }, [user, loading, route.page]);
 
   const navigate = (page, params = {}) => {
+    if (page !== 'register' && (hasInviteTokenInUrl() || window.location.hash)) {
+      window.history.replaceState(null, '', `${window.location.pathname}#/${page}`);
+    }
     setRoute({ page, params });
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };

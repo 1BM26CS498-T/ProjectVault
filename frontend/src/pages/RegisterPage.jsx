@@ -17,11 +17,11 @@ function readInviteToken() {
     new URLSearchParams(hashQuery).get('invite')
     || new URLSearchParams(window.location.search).get('invite')
     || ''
-  ).trim();
+  ).trim().replace(/[>.,;)]+$/, '');
 }
 
 export default function RegisterPage({ navigate }) {
-  const { user: currentUser, setUser } = useAuth();
+  const { user: currentUser, setUser, logout } = useAuth();
   const [fullName, setFullName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -34,7 +34,9 @@ export default function RegisterPage({ navigate }) {
   const [error, setError] = useState('');
   const [message, setMessage] = useState('');
   const [invitation, setInvitation] = useState(null);
+  const [loadingInvite, setLoadingInvite] = useState(() => Boolean(readInviteToken()));
   const [inviteLoadError, setInviteLoadError] = useState('');
+  const [inviteAlreadyAccepted, setInviteAlreadyAccepted] = useState(false);
   const [showOtpStep, setShowOtpStep] = useState(false);
   const [otpCode, setOtpCode] = useState('');
   const [otpBusy, setOtpBusy] = useState(false);
@@ -44,17 +46,36 @@ export default function RegisterPage({ navigate }) {
   useEffect(() => {
     const syncInviteToken = () => setInviteToken(readInviteToken());
     window.addEventListener('hashchange', syncInviteToken);
-    return () => window.removeEventListener('hashchange', syncInviteToken);
+    window.addEventListener('popstate', syncInviteToken);
+    return () => {
+      window.removeEventListener('hashchange', syncInviteToken);
+      window.removeEventListener('popstate', syncInviteToken);
+    };
   }, []);
 
   useEffect(() => {
     let active = true;
 
     async function loadInvitation() {
-      if (!inviteToken) return;
+      if (!inviteToken) {
+        setInvitation(null);
+        setInviteLoadError('');
+        setInviteAlreadyAccepted(false);
+        setLoadingInvite(false);
+        return;
+      }
+      setLoadingInvite(true);
+      setInviteLoadError('');
+      setInviteAlreadyAccepted(false);
+      setError('');
+
       const { data, error: inviteError } = await supabase.auth.getInvite(inviteToken);
       if (!active) return;
+      setLoadingInvite(false);
       if (inviteError) {
+        if (/already been accepted/i.test(inviteError.message || '')) {
+          setInviteAlreadyAccepted(true);
+        }
         setInviteLoadError(`Could not load faculty invitation: ${inviteError.message}`);
         return;
       }
@@ -163,14 +184,27 @@ export default function RegisterPage({ navigate }) {
         const { error: acceptError } = await supabase.auth.acceptInvite(inviteToken);
         if (acceptError) throw acceptError;
 
-        const loginResult = await authClient.signIn.email({
+        let loginResult = await authClient.signIn.email({
           email: cleanEmail,
           password,
         });
-        if (loginResult.error) throw loginResult.error;
+        if (loginResult.error) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          loginResult = await authClient.signIn.email({
+            email: cleanEmail,
+            password,
+          });
+        }
+        if (loginResult.error) {
+          setMessage('Faculty invitation accepted! Your account is now active — sign in below with your new password.');
+          return;
+        }
 
         const { data: profile, error: profileError } = await supabase.auth.getProjectVaultProfile();
-        if (profileError) throw profileError;
+        if (profileError) {
+          setMessage('Faculty invitation accepted and activated! Click Sign In if your dashboard does not open automatically.');
+          return;
+        }
 
         if (profile && ['student', 'faculty', 'admin'].includes(profile.role)) {
           setUser({
@@ -183,6 +217,8 @@ export default function RegisterPage({ navigate }) {
           navigate(dashboardForRole[profile.role] || 'faculty-dashboard');
           return;
         }
+        setMessage('Faculty invitation accepted! You can now sign in to open your Faculty Dashboard.');
+        return;
       }
 
       if (!invitation) {
@@ -315,20 +351,53 @@ export default function RegisterPage({ navigate }) {
           </p>
         )}
 
+        {loadingInvite && (
+          <div className="mb-4 flex items-center gap-3 rounded-xl border border-brand-200 bg-brand-50/60 p-4 text-xs font-semibold text-brand-800">
+            <span className="h-4 w-4 animate-spin rounded-full border-2 border-brand-600 border-t-transparent" />
+            Verifying your faculty invitation link…
+          </div>
+        )}
+
         {inviteLoadError && (
-          <div role="alert" className="pv-alert-error mb-4 space-y-2">
-            <p className="font-bold">Invitation Link Issue</p>
+          <div role="alert" className={`${inviteAlreadyAccepted ? 'pv-alert-info' : 'pv-alert-error'} mb-4 space-y-2`}>
+            <p className="font-bold">{inviteAlreadyAccepted ? 'Invitation Already Accepted' : 'Invitation Link Issue'}</p>
             <p>{inviteLoadError}</p>
-            <p className="text-xs">Ask your ProjectVault administrator to click “Resend Invite” in the Admin Dashboard to generate a fresh link.</p>
+            {inviteAlreadyAccepted ? (
+              <button
+                type="button"
+                onClick={() => navigate('login', { role: 'faculty' })}
+                className="pv-btn-primary mt-1 px-4 py-2 text-xs"
+              >
+                Go to Sign In →
+              </button>
+            ) : (
+              <p className="text-xs">Ask your ProjectVault administrator to click “Resend Invite” in the Admin Dashboard to generate a fresh link.</p>
+            )}
           </div>
         )}
 
         {invitation && (
-          <div className="pv-alert-info mb-5">
-            <p className="font-bold">Official Faculty Invitation</p>
-            <p className="mt-1 text-xs leading-5">
-              Invited for <span className="font-semibold">{invitation.college_name || 'your college'}</span> ({invitation.email}). Set a password below to accept and activate your faculty account.
+          <div className="pv-alert-info mb-5 space-y-2">
+            <p className="font-bold">Official Faculty Invitation Ready</p>
+            <p className="text-xs leading-5">
+              Invited for <span className="font-semibold">{invitation.college_name || 'your college'}</span> ({invitation.email}). Set a password below to accept and activate your faculty account immediately.
             </p>
+            {currentUser && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-brand-200/80 bg-white/80 px-3 py-2 text-[11px] text-slate-700">
+                <span>
+                  Currently signed in as <strong>{currentUser.email}</strong>. Accepting below will switch this tab to <strong>{invitation.email}</strong>.
+                </span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    void logout();
+                  }}
+                  className="font-bold text-brand-700 hover:underline"
+                >
+                  Sign Out First
+                </button>
+              </div>
+            )}
           </div>
         )}
 
@@ -567,10 +636,14 @@ export default function RegisterPage({ navigate }) {
 
             <button
               type="submit"
-              disabled={busy || Boolean(inviteLoadError) || (!invitation && (loadingColleges || colleges.length === 0)) || !isApiConfigured || !isNeonAuthConfigured}
+              disabled={busy || loadingInvite || Boolean(inviteLoadError) || (!invitation && (loadingColleges || colleges.length === 0)) || !isApiConfigured || !isNeonAuthConfigured}
               className="pv-btn-primary w-full py-3"
             >
-              {busy ? 'Creating account...' : invitation ? 'Accept Invitation & Continue' : `Create ${accountType} account`}
+              {busy
+                ? (invitation ? 'Activating Faculty Account…' : 'Creating account...')
+                : invitation
+                  ? 'Accept Invitation & Activate Account'
+                  : `Create ${accountType} account`}
             </button>
           </form>
         )}

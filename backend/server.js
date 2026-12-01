@@ -202,14 +202,28 @@ const selectGrants = {
   project_reviews: new Set(['authenticated']),
 };
 
-let activeSmtpConfig = process.env.SMTP_HOST && process.env.SMTP_USER && process.env.SMTP_PASSWORD
-  ? {
-      host: process.env.SMTP_HOST.trim(),
-      port: Number(process.env.SMTP_PORT || 587),
-      user: process.env.SMTP_USER.trim(),
-      pass: process.env.SMTP_PASSWORD,
-      from: (process.env.SMTP_FROM || process.env.SMTP_USER || '').trim(),
-    }
+function normalizeSmtpPassword(host, password) {
+  const raw = String(password || '').trim();
+  if (!raw) return '';
+  if (/gmail/i.test(String(host || ''))) {
+    const compact = raw.replace(/\s+/g, '');
+    if (compact.length === 16) return compact;
+  }
+  return raw;
+}
+
+let activeSmtpConfig = process.env.SMTP_USER?.trim() && process.env.SMTP_PASSWORD?.trim()
+  ? (() => {
+      const host = (process.env.SMTP_HOST || 'smtp.gmail.com').trim();
+      const user = process.env.SMTP_USER.trim();
+      return {
+        host,
+        port: Number(process.env.SMTP_PORT || 587),
+        user,
+        pass: normalizeSmtpPassword(host, process.env.SMTP_PASSWORD),
+        from: (process.env.SMTP_FROM || user).trim(),
+      };
+    })()
   : null;
 
 function buildMailerTransport(cfg) {
@@ -221,7 +235,7 @@ function buildMailerTransport(cfg) {
     secure: portNum === 465,
     auth: {
       user: cfg.user,
-      pass: cfg.pass,
+      pass: normalizeSmtpPassword(cfg.host, cfg.pass),
     },
   });
 }
@@ -602,7 +616,9 @@ async function deliverMailAndInbox({
   let emailSent = false;
   let mailError = null;
 
-  if (isSmtpConfigured()) {
+  const smtpConfigured = isSmtpConfigured();
+
+  if (smtpConfigured) {
     try {
       await sendMail({ to: recipientEmail, subject, text, html });
       emailSent = true;
@@ -610,8 +626,6 @@ async function deliverMailAndInbox({
       mailError = err.message || 'SMTP email delivery failed.';
       console.error('Email delivery failed:', mailError);
     }
-  } else {
-    mailError = 'SMTP server is not configured in .env.local (SMTP_HOST, SMTP_USER, SMTP_PASSWORD, SMTP_FROM).';
   }
 
   let savedMessage = null;
@@ -637,6 +651,7 @@ async function deliverMailAndInbox({
 
   return {
     emailSent,
+    smtpConfigured,
     savedInApp: Boolean(savedMessage),
     messageId: savedMessage?.id || null,
     mailError,
@@ -797,9 +812,9 @@ app.post('/api/auth/pending-registration', authLimiter, asyncRoute(async (req, r
 }));
 
 app.get('/api/auth/invite', authLimiter, asyncRoute(async (req, res) => {
-  const token = String(req.query.token || '').trim();
+  const token = String(req.query.token || '').trim().replace(/[>.,;)]+$/, '');
   if (token.length < 32 || token.length > 128) throw httpError(400, 'This invitation link is invalid.');
-  const { rows } = await pool.query(
+  const { rows } = await retryTransient(() => pool.query(
     `SELECT p.email, p.full_name, p.college_id, p.status, c.college_name,
             (t.expires_at > NOW()) AS not_expired
        FROM email_tokens t
@@ -807,7 +822,7 @@ app.get('/api/auth/invite', authLimiter, asyncRoute(async (req, res) => {
        LEFT JOIN colleges c ON c.id = p.college_id
       WHERE t.token_hash = $1 AND t.purpose = 'invite' AND p.role = 'faculty'`,
     [sha256(token)],
-  );
+  ));
   const invite = rows[0];
   if (!invite) {
     throw httpError(400, 'This invitation link has already been used or is invalid. Ask an administrator for a new invite link.');
@@ -829,12 +844,12 @@ app.get('/api/auth/invite', authLimiter, asyncRoute(async (req, res) => {
 }));
 
 app.post('/api/auth/accept-invite', authLimiter, asyncRoute(async (req, res) => {
-  const token = String(req.body?.token || '').trim();
+  const token = String(req.body?.token || '').trim().replace(/[>.,;)]+$/, '');
   if (token.length < 32 || token.length > 128) {
     throw httpError(400, 'Invalid faculty invitation token.');
   }
 
-  const client = await pool.connect();
+  const client = await retryTransient(() => pool.connect());
   try {
     await client.query('BEGIN');
     const { rows: tokenRows } = await client.query(
@@ -2187,9 +2202,19 @@ function resolveClientOrigin(req) {
   if (configuredAppUrl && !/^https?:\/\/(127\.0\.0\.1|localhost)(:\d+)?$/i.test(configuredAppUrl)) {
     return configuredAppUrl;
   }
-  const origin = req.get('origin');
-  if (origin && (allowedOrigins.includes(origin) || isDevelopmentLocalOrigin(origin))) {
-    return origin.replace(/\/$/, '');
+  const candidates = [req.get('origin')];
+  const referer = req.get('referer');
+  if (referer) {
+    try {
+      candidates.push(new URL(referer).origin);
+    } catch {
+      // Ignore malformed referer
+    }
+  }
+  for (const candidate of candidates) {
+    if (candidate && (allowedOrigins.includes(candidate) || isDevelopmentLocalOrigin(candidate))) {
+      return candidate.replace(/\/$/, '');
+    }
   }
   return appUrl;
 }
@@ -2218,8 +2243,26 @@ function resolveInviteUrls(req, token) {
   return {
     inviteUrl,
     mobileInviteUrl,
-    preferredShareUrl: mobileInviteUrl !== inviteUrl ? mobileInviteUrl : inviteUrl,
+    preferredShareUrl: inviteUrl,
   };
+}
+
+function buildFacultyInviteContent({ fullName, collegeName, inviteUrl, mobileInviteUrl, adminName, isReminder }) {
+  const safeName = String(fullName || 'Faculty Member').trim();
+  const safeCollege = String(collegeName || 'your college').trim();
+  const safeAdmin = String(adminName || 'ProjectVault Administrator').trim();
+  const lanNote = mobileInviteUrl && mobileInviteUrl !== inviteUrl
+    ? `\n\nSame Wi-Fi / Mobile link (if opening on another device on the same open local network):\n${mobileInviteUrl}`
+    : '';
+  const subject = isReminder
+    ? 'Your ProjectVault Faculty Invitation (Reminder)'
+    : 'Your ProjectVault Faculty Invitation';
+  const lead = isReminder
+    ? `Here is your updated invitation link for ${safeCollege} on ProjectVault (valid for 7 days):`
+    : `You have been invited to join ${safeCollege} on ProjectVault as a Faculty Guide (valid for 7 days).`;
+  const text = `Hello ${safeName},\n\n${lead}\n\nAccept your invitation and set up your faculty account here:\n${inviteUrl}${lanNote}\n\nRegards,\n${safeAdmin}`;
+  const html = `<p>Hello <strong>${safeName.replace(/</g, '&lt;')}</strong>,</p><p>${lead.replace(/</g, '&lt;')}</p><p><a href="${inviteUrl}">Accept Faculty Invitation</a></p>`;
+  return { subject, text, html };
 }
 
 app.get('/api/admin/mail-status', authOptional, loadAuthenticatedProfile, requireAuth, requireRole('admin'), (req, res) => {
@@ -2282,8 +2325,8 @@ app.post('/api/admin/smtp-config', authOptional, loadAuthenticatedProfile, requi
   const host = String(req.body?.host || 'smtp.gmail.com').trim();
   const portNum = Number(req.body?.port || 587);
   const userEmail = String(req.body?.user || '').trim();
-  const submittedPassword = String(req.body?.password || '').trim();
-  const password = submittedPassword || activeSmtpConfig?.pass || process.env.SMTP_PASSWORD || '';
+  const submittedPassword = normalizeSmtpPassword(host, req.body?.password);
+  const password = submittedPassword || activeSmtpConfig?.pass || normalizeSmtpPassword(host, process.env.SMTP_PASSWORD) || '';
   const fromAddress = String(req.body?.from || userEmail).trim();
   const testRecipient = String(req.body?.testRecipient || '').trim();
 
@@ -2378,7 +2421,7 @@ app.post('/api/admin/faculty', authOptional, loadAuthenticatedProfile, requireAu
         );
         profile = updatedRows[0];
         await client.query(
-          "DELETE FROM email_tokens WHERE profile_id = $1 AND purpose = 'invite'",
+          "DELETE FROM email_tokens WHERE profile_id = $1 AND purpose = 'invite' AND expires_at <= NOW()",
           [profile.id],
         );
         refreshedPending = true;
@@ -2412,9 +2455,14 @@ app.post('/api/admin/faculty', authOptional, loadAuthenticatedProfile, requireAu
 
   const { inviteUrl, mobileInviteUrl, preferredShareUrl } = resolveInviteUrls(req, token);
   const collegeName = college.rows[0].college_name;
-  const subject = 'Your ProjectVault Faculty Invitation';
-  const text = `Hello ${fullName},\n\nYou have been invited to join ${collegeName} on ProjectVault as a Faculty Guide.\n\nAccept your invitation and set up your faculty account here:\n${preferredShareUrl}\n\nRegards,\n${req.user.full_name || 'ProjectVault Administrator'}`;
-  const html = `<p>Hello <strong>${fullName.replace(/</g, '&lt;')}</strong>,</p><p>You have been invited to join <strong>${collegeName.replace(/</g, '&lt;')}</strong> on ProjectVault as a Faculty Guide.</p><p>Accept your invitation within 24 hours and create your account:</p><p><a href="${preferredShareUrl}">Accept Faculty Invitation</a></p>`;
+  const { subject, text, html } = buildFacultyInviteContent({
+    fullName,
+    collegeName,
+    inviteUrl: preferredShareUrl,
+    mobileInviteUrl,
+    adminName: req.user.full_name,
+    isReminder: false,
+  });
 
   const delivery = await deliverMailAndInbox({
     recipientId: profile.id,
@@ -2432,8 +2480,9 @@ app.post('/api/admin/faculty', authOptional, loadAuthenticatedProfile, requireAu
     data: {
       message: delivery.emailSent
         ? `Invitation email sent to ${profile.email}.`
-        : `Invitation created for ${profile.email}. Share the invite link or send via Gmail/Mail app.`,
+        : `Invitation created for ${profile.email}. Share or open the invite link below.`,
       refreshedPending,
+      inviteToken: token,
       inviteUrl,
       mobileInviteUrl,
       recipientEmail: profile.email,
@@ -2449,7 +2498,7 @@ app.post('/api/admin/faculty/:profileId/resend-invite', authOptional, loadAuthen
     throw httpError(400, 'Invalid profile id.');
   }
 
-  const client = await pool.connect();
+  const client = await retryTransient(() => pool.connect());
   let profile;
   let token;
   try {
@@ -2468,7 +2517,7 @@ app.post('/api/admin/faculty/:profileId/resend-invite', authOptional, loadAuthen
     }
 
     await client.query(
-      "DELETE FROM email_tokens WHERE profile_id = $1 AND purpose = 'invite'",
+      "DELETE FROM email_tokens WHERE profile_id = $1 AND purpose = 'invite' AND expires_at <= NOW()",
       [profile.id],
     );
     token = makeOneTimeToken();
@@ -2486,9 +2535,14 @@ app.post('/api/admin/faculty/:profileId/resend-invite', authOptional, loadAuthen
   }
 
   const { inviteUrl, mobileInviteUrl, preferredShareUrl } = resolveInviteUrls(req, token);
-  const subject = 'Your ProjectVault Faculty Invitation (Reminder)';
-  const text = `Hello ${profile.full_name},\n\nHere is your updated invitation link for ${profile.college_name || 'your college'} on ProjectVault (valid for 24 hours):\n${preferredShareUrl}\n\nRegards,\n${req.user.full_name || 'ProjectVault Administrator'}`;
-  const html = `<p>Hello <strong>${profile.full_name.replace(/</g, '&lt;')}</strong>,</p><p>Here is your updated faculty invitation link for ProjectVault (valid for 24 hours):</p><p><a href="${preferredShareUrl}">Accept Faculty Invitation</a></p>`;
+  const { subject, text, html } = buildFacultyInviteContent({
+    fullName: profile.full_name,
+    collegeName: profile.college_name,
+    inviteUrl: preferredShareUrl,
+    mobileInviteUrl,
+    adminName: req.user.full_name,
+    isReminder: true,
+  });
 
   const delivery = await deliverMailAndInbox({
     recipientId: profile.id,
@@ -2507,6 +2561,7 @@ app.post('/api/admin/faculty/:profileId/resend-invite', authOptional, loadAuthen
       message: delivery.emailSent
         ? `Updated invitation email sent to ${profile.email}.`
         : `Updated invitation link generated for ${profile.email}.`,
+      inviteToken: token,
       inviteUrl,
       mobileInviteUrl,
       recipientEmail: profile.email,

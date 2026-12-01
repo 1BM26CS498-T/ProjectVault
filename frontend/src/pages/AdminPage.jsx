@@ -603,6 +603,13 @@ export default function AdminPage({ navigate }) {
     setAnalyzingProjectId(null);
   }
 
+  function getPrimaryInviteUrl(result) {
+    if (result?.inviteToken && typeof window !== 'undefined') {
+      return `${window.location.origin}/#/register?invite=${encodeURIComponent(result.inviteToken)}`;
+    }
+    return result?.inviteUrl || result?.mobileInviteUrl || '';
+  }
+
   async function copyInviteUrl(url) {
     try {
       await navigator.clipboard.writeText(url);
@@ -1514,77 +1521,121 @@ export default function AdminPage({ navigate }) {
               </button>
             </form>
 
-            {inviteResult && (
-              <div className="mt-5 space-y-3 rounded-2xl border border-brand-200 bg-brand-50/50 p-4">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-xs font-extrabold uppercase tracking-wider text-brand-800">
-                    Invitation Ready · {inviteResult.recipientEmail}
-                  </p>
-                  <span
-                    className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                      inviteResult.emailSent
-                        ? 'border-sage-200 bg-sage-50 text-sage-800'
-                        : 'border-sand-200 bg-sand-50 text-sand-800'
-                    }`}
-                  >
-                    {inviteResult.emailSent ? 'SMTP Sent' : 'Manual / Webmail Send'}
-                  </span>
-                </div>
+            {inviteResult && (() => {
+              const primaryInviteUrl = getPrimaryInviteUrl(inviteResult);
+              const hasMobileVariant = Boolean(
+                inviteResult.mobileInviteUrl
+                && inviteResult.mobileInviteUrl !== primaryInviteUrl,
+              );
+              return (
+                <div className="mt-5 space-y-3 rounded-2xl border border-brand-200 bg-brand-50/50 p-4">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-xs font-extrabold uppercase tracking-wider text-brand-800">
+                      Invitation Ready · {inviteResult.recipientEmail}
+                    </p>
+                    <span
+                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                        inviteResult.emailSent
+                          ? 'border-sage-200 bg-sage-50 text-sage-800'
+                          : 'border-brand-200 bg-white text-brand-800'
+                      }`}
+                    >
+                      {inviteResult.emailSent ? 'SMTP Email Sent ✓' : 'Link Ready · Webmail / Direct'}
+                    </span>
+                  </div>
 
-                {inviteResult.mailError && !inviteResult.emailSent && (
-                  <p className="text-xs leading-5 text-slate-600">
-                    {inviteResult.mailError} You can copy the invite link below or open it directly in Gmail / your Mail app so they receive it immediately.
-                  </p>
-                )}
+                  {!inviteResult.emailSent && inviteResult.mailError && (
+                    <p role="alert" className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-2 text-xs leading-5 text-rose-800">
+                      SMTP send failed: {inviteResult.mailError}
+                    </p>
+                  )}
 
-                {(inviteResult.mobileInviteUrl || inviteResult.inviteUrl) && (
-                  <div className="space-y-2">
-                    <div className="flex flex-col gap-2 sm:flex-row">
-                      <input
-                        type="text"
-                        readOnly
-                        value={inviteResult.mobileInviteUrl || inviteResult.inviteUrl}
-                        aria-label="Mobile-ready faculty invitation link"
-                        className="pv-input flex-1 bg-white text-xs"
-                      />
+                  {!inviteResult.emailSent && !inviteResult.mailError && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-brand-200/80 bg-white/80 px-3 py-2 text-xs text-slate-600">
+                      <span>
+                        Direct Gmail/SMTP isn&apos;t connected yet — open or copy the working invite link below, or connect Gmail once to email automatically.
+                      </span>
                       <button
                         type="button"
-                        onClick={() => copyInviteUrl(inviteResult.mobileInviteUrl || inviteResult.inviteUrl)}
-                        className="pv-btn-secondary whitespace-nowrap px-3.5 py-2 text-xs"
+                        onClick={() => {
+                          setShowSmtpSetup(true);
+                          window.setTimeout(() => document.getElementById('smtp-user')?.focus(), 60);
+                        }}
+                        className="font-bold text-brand-700 hover:underline"
                       >
-                        {copiedInvite ? 'Copied ✓' : 'Copy Link'}
+                        Enable Direct Email →
                       </button>
                     </div>
-                    {inviteResult.mobileInviteUrl && inviteResult.mobileInviteUrl !== inviteResult.inviteUrl && (
-                      <p className="text-[11px] leading-4 text-slate-600">
-                        Mobile / Wi-Fi link generated using your PC&apos;s network IP so phones on the same Wi-Fi can open and accept it directly.
-                      </p>
+                  )}
+
+                  {primaryInviteUrl && (
+                    <div className="space-y-2.5">
+                      <div className="flex flex-col gap-2 sm:flex-row">
+                        <input
+                          type="text"
+                          readOnly
+                          value={primaryInviteUrl}
+                          aria-label="Faculty invitation link"
+                          onFocus={(e) => e.target.select()}
+                          className="pv-input flex-1 bg-white text-xs"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => copyInviteUrl(primaryInviteUrl)}
+                          className="pv-btn-secondary whitespace-nowrap px-3.5 py-2 text-xs"
+                        >
+                          {copiedInvite ? 'Copied ✓' : 'Copy Link'}
+                        </button>
+                        <a
+                          href={primaryInviteUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="pv-btn-primary whitespace-nowrap px-3.5 py-2 text-xs text-center"
+                        >
+                          Open Invite Link ↗
+                        </a>
+                      </div>
+
+                      {hasMobileVariant && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-200/80 bg-white/70 px-3 py-2 text-[11px] text-slate-600">
+                          <span className="truncate">
+                            Same Wi-Fi mobile link: <code className="text-slate-800">{inviteResult.mobileInviteUrl}</code>
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => copyInviteUrl(inviteResult.mobileInviteUrl)}
+                            className="font-bold text-brand-700 hover:underline"
+                          >
+                            Copy Wi-Fi Link
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap gap-2">
+                    {inviteResult.gmailComposeUrl && (
+                      <a
+                        href={inviteResult.gmailComposeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="pv-btn-secondary px-3.5 py-2 text-xs"
+                      >
+                        Send via Gmail ↗
+                      </a>
+                    )}
+                    {inviteResult.mailtoUrl && (
+                      <a
+                        href={inviteResult.mailtoUrl}
+                        className="pv-btn-secondary px-3.5 py-2 text-xs"
+                      >
+                        Open Mail App ↗
+                      </a>
                     )}
                   </div>
-                )}
-
-                <div className="flex flex-wrap gap-2">
-                  {inviteResult.gmailComposeUrl && (
-                    <a
-                      href={inviteResult.gmailComposeUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="pv-btn-primary px-3.5 py-2 text-xs"
-                    >
-                      Send via Gmail ↗
-                    </a>
-                  )}
-                  {inviteResult.mailtoUrl && (
-                    <a
-                      href={inviteResult.mailtoUrl}
-                      className="pv-btn-secondary px-3.5 py-2 text-xs"
-                    >
-                      Open Mail App ↗
-                    </a>
-                  )}
                 </div>
-              </div>
-            )}
+              );
+            })()}
           </section>
         </section>
       )}
