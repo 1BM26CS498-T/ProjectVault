@@ -244,6 +244,85 @@ function buildMailerTransport(cfg) {
 }
 
 let activeMailer = buildMailerTransport(activeSmtpConfig);
+let storedSmtpLoadPromise = null;
+
+function getSmtpCipherKey() {
+  const material = process.env.SMTP_SETTINGS_SECRET || process.env.DATABASE_URL || 'projectvault-local-smtp-key';
+  return crypto.createHash('sha256').update(material).digest();
+}
+
+function encryptSmtpConfig(cfg) {
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', getSmtpCipherKey(), iv);
+  const plaintext = JSON.stringify(cfg);
+  const encrypted = Buffer.concat([cipher.update(plaintext, 'utf8'), cipher.final()]);
+  const tag = cipher.getAuthTag();
+  return {
+    iv: iv.toString('base64'),
+    tag: tag.toString('base64'),
+    data: encrypted.toString('base64'),
+  };
+}
+
+function decryptSmtpConfig(payload) {
+  if (!payload?.iv || !payload?.tag || !payload?.data) return null;
+  const decipher = crypto.createDecipheriv(
+    'aes-256-gcm',
+    getSmtpCipherKey(),
+    Buffer.from(payload.iv, 'base64'),
+  );
+  decipher.setAuthTag(Buffer.from(payload.tag, 'base64'));
+  const decrypted = Buffer.concat([
+    decipher.update(Buffer.from(payload.data, 'base64')),
+    decipher.final(),
+  ]).toString('utf8');
+  return JSON.parse(decrypted);
+}
+
+async function ensureAppSettingsTable() {
+  await pool.query(`
+    CREATE TABLE IF NOT EXISTS app_settings (
+      key TEXT PRIMARY KEY,
+      value_json JSONB NOT NULL,
+      updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+    )
+  `);
+}
+
+async function persistSmtpSettingsToDb(cfg) {
+  if (!isDatabaseConfigured) return;
+  await ensureAppSettingsTable();
+  const envelope = encryptSmtpConfig(cfg);
+  await pool.query(
+    `INSERT INTO app_settings (key, value_json, updated_at)
+     VALUES ('smtp_config', $1::jsonb, NOW())
+     ON CONFLICT (key) DO UPDATE
+       SET value_json = EXCLUDED.value_json, updated_at = NOW()`,
+    [JSON.stringify(envelope)],
+  );
+}
+
+async function ensureStoredSmtpLoaded() {
+  if (isSmtpConfigured() || !isDatabaseConfigured) return;
+  if (!storedSmtpLoadPromise) {
+    storedSmtpLoadPromise = (async () => {
+      try {
+        await ensureAppSettingsTable();
+        const { rows } = await pool.query(
+          "SELECT value_json FROM app_settings WHERE key = 'smtp_config' LIMIT 1",
+        );
+        const restored = decryptSmtpConfig(rows[0]?.value_json);
+        if (restored?.host && restored?.user && restored?.pass) {
+          activeSmtpConfig = restored;
+          activeMailer = buildMailerTransport(restored);
+        }
+      } catch (err) {
+        console.warn('Could not load saved SMTP settings from database:', err.message);
+      }
+    })();
+  }
+  await storedSmtpLoadPromise;
+}
 
 function httpError(status, message, code = 'request_error') {
   const error = new Error(message);
@@ -616,6 +695,7 @@ async function deliverMailAndInbox({
   messageType = 'general',
   actionUrl = null,
 }) {
+  await ensureStoredSmtpLoaded();
   let emailSent = false;
   let mailError = null;
 
@@ -895,9 +975,10 @@ app.post('/api/auth/accept-invite', authLimiter, asyncRoute(async (req, res) => 
     }
 
     if (!authUser.emailVerified) {
-      await client.query(
-        'UPDATE neon_auth."user" SET "emailVerified" = TRUE WHERE id = $1',
-        [authUser.id],
+      throw httpError(
+        403,
+        'Verify your Gmail / email identity using the Neon Auth verification code first before activating this invitation.',
+        'email_not_verified',
       );
     }
 
@@ -1800,9 +1881,9 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
     transactionOpen = true;
 
     const { rows } = await client.query(
-      `SELECT id, status, title, domain, team_name, github_url, demo_url,
-              report_path, demo_video_path, faculty_guide_id, faculty_guide_name,
-              college_id, student_name
+      `SELECT id, status, title, domain, technologies, features, description, team_name,
+              github_url, demo_url, report_path, demo_video_path,
+              faculty_guide_id, faculty_guide_name, college_id, student_name
          FROM projects
         WHERE id = $1 AND student_id = $2
         FOR UPDATE`,
@@ -1970,15 +2051,28 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
           ? `${studentName} has uploaded the Project Report (PDF/DOCX) for "${existingProject.title}".`
           : `${studentName} has submitted project "${existingProject.title}" to you for faculty verification.`;
 
+        const techListText = Array.isArray(existingProject.technologies) && existingProject.technologies.length
+          ? existingProject.technologies.join(', ')
+          : null;
+        const featurePreview = String(existingProject.features || '')
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter(Boolean)
+          .slice(0, 5)
+          .join(' • ');
+
         const text = [
           `Hello ${guide.full_name || 'Faculty Guide'},`,
           '',
           introLine,
           '',
+          `Project Title: ${existingProject.title}`,
           `Student: ${studentName} (${req.user.email})`,
           `College: ${collegeName}`,
           existingProject.team_name ? `Team: ${existingProject.team_name}` : null,
           existingProject.domain ? `Domain: ${existingProject.domain}` : null,
+          techListText ? `Technologies: ${techListText}` : null,
+          featurePreview ? `Key Features: ${featurePreview}` : null,
           `Report Status: ${reportStateLabel}`,
           `Similarity Score: ${simSummary}`,
           existingProject.github_url ? `GitHub Repository: ${existingProject.github_url}` : null,
@@ -1995,10 +2089,13 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
           <p>Hello <strong>${esc(guide.full_name || 'Faculty Guide')}</strong>,</p>
           <p>${esc(introLine)}</p>
           <ul>
+            <li><strong>Project Title:</strong> ${esc(existingProject.title)}</li>
             <li><strong>Student:</strong> ${esc(studentName)} (${esc(req.user.email)})</li>
             <li><strong>College:</strong> ${esc(collegeName)}</li>
             ${existingProject.team_name ? `<li><strong>Team:</strong> ${esc(existingProject.team_name)}</li>` : ''}
             ${existingProject.domain ? `<li><strong>Domain:</strong> ${esc(existingProject.domain)}</li>` : ''}
+            ${techListText ? `<li><strong>Technologies:</strong> ${esc(techListText)}</li>` : ''}
+            ${featurePreview ? `<li><strong>Key Features:</strong> ${esc(featurePreview)}</li>` : ''}
             <li><strong>Report Status:</strong> ${esc(reportStateLabel)}</li>
             <li><strong>Similarity Score:</strong> ${esc(simSummary)}</li>
             ${existingProject.github_url ? `<li><strong>GitHub:</strong> <a href="${esc(existingProject.github_url)}">${esc(existingProject.github_url)}</a></li>` : ''}
@@ -2544,7 +2641,8 @@ function buildFacultyInviteContent({ fullName, collegeName, inviteUrl, mobileInv
   return { subject, text, html };
 }
 
-app.get('/api/admin/mail-status', authOptional, loadAuthenticatedProfile, requireAuth, requireRole('admin'), (req, res) => {
+app.get('/api/admin/mail-status', authOptional, loadAuthenticatedProfile, requireAuth, requireRole('admin'), asyncRoute(async (req, res) => {
+  await ensureStoredSmtpLoaded();
   const lanIps = development ? getLanIpv4Addresses() : [];
   const baseOrigin = resolveClientOrigin(req);
   let portSuffix = ':5173';
@@ -2566,7 +2664,7 @@ app.get('/api/admin/mail-status', authOptional, loadAuthenticatedProfile, requir
     },
     error: null,
   });
-});
+}));
 
 function persistSmtpEnvLocal({ host, port, user, pass, from }) {
   const envPath = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.env.local');
@@ -2640,6 +2738,12 @@ app.post('/api/admin/smtp-config', authOptional, loadAuthenticatedProfile, requi
   process.env.SMTP_USER = userEmail;
   process.env.SMTP_PASSWORD = password;
   process.env.SMTP_FROM = fromAddress;
+
+  try {
+    await persistSmtpSettingsToDb(nextConfig);
+  } catch (dbErr) {
+    console.warn('Could not persist SMTP settings to PostgreSQL:', dbErr.message);
+  }
 
   if (development) {
     try {

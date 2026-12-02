@@ -158,51 +158,51 @@ export default function RegisterPage({ navigate }) {
           name: fullName.trim(),
         });
 
+        let alreadyVerifiedInNeonAuth = false;
+
         if (signup.error) {
           const msg = String(signup.error.message || '');
           const alreadyExists = signup.error.code === 'USER_ALREADY_EXISTS' || /already exists/i.test(msg);
           if (!alreadyExists) {
             throw signup.error;
           }
-          // If Neon Auth account already exists from an earlier attempt, verify password cleanly
           const existingLogin = await authClient.signIn.email({
             email: cleanEmail,
             password,
           });
           if (existingLogin.error) {
             const loginErrMsg = String(existingLogin.error.message || '');
-            if (/not verified|verify/i.test(loginErrMsg)) {
-              // Still unverified — acceptInvite will verify it below, then check password on sign-in
+            if (/not verified|verify/i.test(loginErrMsg) || existingLogin.error.code === 'EMAIL_NOT_VERIFIED') {
+              await authClient.emailOtp.sendVerificationOtp({
+                email: cleanEmail,
+                type: 'email-verification',
+              }).catch(() => {});
             } else {
               throw new Error(
-                'An authentication account already exists for this email. Enter that password (or use Forgot Password on Sign In) to accept this invitation.',
+                'An authentication account already exists for this email. Enter that password (or use Forgot Password on Sign In) to verify and accept this invitation.',
               );
             }
+          } else if (existingLogin.data?.user?.emailVerified) {
+            alreadyVerifiedInNeonAuth = true;
           }
+        } else if (signup.data?.user?.emailVerified) {
+          alreadyVerifiedInNeonAuth = true;
+        }
+
+        if (!alreadyVerifiedInNeonAuth) {
+          setShowOtpStep(true);
+          setMessage(
+            `Verification code sent by Neon Auth to ${cleanEmail}. Check your Gmail inbox and spam folder, copy-paste the code below to verify your mail and activate your Faculty account.`,
+          );
+          return;
         }
 
         const { error: acceptError } = await supabase.auth.acceptInvite(inviteToken);
         if (acceptError) throw acceptError;
 
-        let loginResult = await authClient.signIn.email({
-          email: cleanEmail,
-          password,
-        });
-        if (loginResult.error) {
-          await new Promise((resolve) => setTimeout(resolve, 250));
-          loginResult = await authClient.signIn.email({
-            email: cleanEmail,
-            password,
-          });
-        }
-        if (loginResult.error) {
-          setMessage('Faculty invitation accepted! Your account is now active — sign in below with your new password.');
-          return;
-        }
-
         const { data: profile, error: profileError } = await supabase.auth.getProjectVaultProfile();
         if (profileError) {
-          setMessage('Faculty invitation accepted and activated! Click Sign In if your dashboard does not open automatically.');
+          setMessage('Faculty invitation accepted and activated! Sign in below with your password.');
           return;
         }
 
@@ -273,12 +273,24 @@ export default function RegisterPage({ navigate }) {
       });
       if (verifyResult.error) throw verifyResult.error;
 
+      if (invitation && inviteToken) {
+        const { error: acceptError } = await supabase.auth.acceptInvite(inviteToken);
+        if (acceptError) throw acceptError;
+      }
+
       // Sign in automatically using the password they just entered
       if (password) {
-        const loginResult = await authClient.signIn.email({
+        let loginResult = await authClient.signIn.email({
           email: cleanEmail,
           password,
         });
+        if (loginResult.error) {
+          await new Promise((resolve) => setTimeout(resolve, 250));
+          loginResult = await authClient.signIn.email({
+            email: cleanEmail,
+            password,
+          });
+        }
         if (loginResult.error) throw loginResult.error;
 
         const { data: profile, error: profileError } = await supabase.auth.getProjectVaultProfile();
@@ -301,7 +313,11 @@ export default function RegisterPage({ navigate }) {
         }
       }
 
-      setMessage('Email verified! You can now sign in to open your workspace.');
+      setMessage(
+        invitation
+          ? 'Email verified and faculty invitation accepted! You can now sign in to open your Faculty Dashboard.'
+          : 'Email verified! You can now sign in to open your workspace.',
+      );
       setShowOtpStep(false);
     } catch (err) {
       setError(err.message || 'Unable to verify your email code. Check the code and try again.');
@@ -380,7 +396,7 @@ export default function RegisterPage({ navigate }) {
           <div className="pv-alert-info mb-5 space-y-2">
             <p className="font-bold">Official Faculty Invitation Ready</p>
             <p className="text-xs leading-5">
-              Invited for <span className="font-semibold">{invitation.college_name || 'your college'}</span> ({invitation.email}). Set a password below to accept and activate your faculty account immediately.
+              Invited for <span className="font-semibold">{invitation.college_name || 'your college'}</span> ({invitation.email}). Set your password below and click <strong>Verify Your Mail &amp; Identity</strong> so Neon Auth sends a verification code to your Gmail inbox before activating your faculty account.
             </p>
             {currentUser && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-brand-200/80 bg-white/80 px-3 py-2 text-[11px] text-slate-700">
@@ -416,9 +432,13 @@ export default function RegisterPage({ navigate }) {
         {showOtpStep ? (
           <form onSubmit={handleVerifyAndActivate} className="space-y-4">
             <div>
-              <h2 className="text-lg font-extrabold text-slate-900">Enter Verification Code</h2>
+              <h2 className="text-lg font-extrabold text-slate-900">
+                {invitation ? 'Verify Your Mail & Identity (Faculty Invitation)' : 'Enter Verification Code'}
+              </h2>
               <p className="mt-1 text-xs leading-5 text-slate-600">
-                Enter the code sent to <span className="font-bold text-slate-800">{email}</span> to complete activation.
+                {invitation
+                  ? <>Neon Auth sent a verification code to <span className="font-bold text-slate-800">{email}</span>. Copy and paste that code below to verify your Gmail identity and activate your faculty account.</>
+                  : <>Enter the code sent to <span className="font-bold text-slate-800">{email}</span> to complete activation.</>}
               </p>
             </div>
 
@@ -432,7 +452,7 @@ export default function RegisterPage({ navigate }) {
                 required
                 value={otpCode}
                 onChange={(e) => setOtpCode(e.target.value)}
-                placeholder="Enter numeric verification code"
+                placeholder="Paste verification code from your Gmail"
                 className="pv-input"
               />
             </div>
@@ -443,7 +463,11 @@ export default function RegisterPage({ navigate }) {
                 disabled={otpBusy || resendBusy}
                 className="pv-btn-primary flex-1 py-3"
               >
-                {otpBusy ? 'Activating account…' : 'Verify & Open Workspace'}
+                {otpBusy
+                  ? 'Verifying & Activating…'
+                  : invitation
+                    ? 'Verify Code & Accept Invitation'
+                    : 'Verify & Open Workspace'}
               </button>
               <button
                 type="button"
@@ -451,7 +475,7 @@ export default function RegisterPage({ navigate }) {
                 disabled={otpBusy || resendBusy}
                 className="pv-btn-secondary py-3"
               >
-                {resendBusy ? 'Sending…' : 'Resend Code'}
+                {resendBusy ? 'Sending…' : 'Verify Your Mail · Send Code'}
               </button>
             </div>
 
@@ -630,7 +654,7 @@ export default function RegisterPage({ navigate }) {
 
             <p className="rounded-xl border border-slate-200/80 bg-slate-50/70 p-3.5 text-xs leading-5 text-slate-600">
               {invitation
-                ? 'Because an administrator invited you, setting your password accepts the invitation and activates your Faculty Dashboard immediately without extra approval.'
+                ? 'Next step: Neon Auth will send a verification code to your invited Gmail address. Verify your identity with that code to activate your Faculty Dashboard immediately without extra admin approval.'
                 : 'Self-registered faculty accounts remain pending until an administrator approves them. Admin accounts can only be initialized through the configured administrator setup.'}
             </p>
 
@@ -640,9 +664,9 @@ export default function RegisterPage({ navigate }) {
               className="pv-btn-primary w-full py-3"
             >
               {busy
-                ? (invitation ? 'Activating Faculty Account…' : 'Creating account...')
+                ? (invitation ? 'Sending Verification Code…' : 'Creating account...')
                 : invitation
-                  ? 'Accept Invitation & Activate Account'
+                  ? 'Verify Your Mail & Identity →'
                   : `Create ${accountType} account`}
             </button>
           </form>

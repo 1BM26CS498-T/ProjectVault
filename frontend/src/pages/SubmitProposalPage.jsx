@@ -51,7 +51,12 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
       try {
         const [collegesRes, facultyRes] = await Promise.all([
           supabase.from('colleges').select('id, college_name').order('college_name'),
-          supabase.from('profiles').select('id, full_name, college_id').eq('role', 'faculty'),
+          supabase
+            .from('profiles')
+            .select('id, full_name, college_id')
+            .eq('role', 'faculty')
+            .eq('status', 'Active')
+            .order('full_name'),
         ]);
 
         if (collegesRes.error) throw collegesRes.error;
@@ -68,13 +73,10 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
             ? String(collegeRows[0].id)
             : '';
 
-        const matchingFaculty = facultyRows.filter((m) => String(m.college_id) === String(defaultCollegeId));
-        const defaultGuideId = matchingFaculty[0]?.id || facultyRows[0]?.id || '';
-
         setForm((previous) => ({
           ...previous,
           collegeId: previous.collegeId || defaultCollegeId,
-          guideId: previous.guideId || defaultGuideId,
+          guideId: previous.guideId || '',
         }));
       } catch (err) {
         setError(`Could not load colleges or faculty: ${err.message}`);
@@ -417,7 +419,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
                 setForm((previous) => ({
                   ...previous,
                   collegeId: nextCollegeId,
-                  guideId: matchingFaculty[0]?.id || previous.guideId || faculty[0]?.id || '',
+                  guideId: matchingFaculty.some((m) => m.id === previous.guideId) ? previous.guideId : '',
                 }));
               }}
               required
