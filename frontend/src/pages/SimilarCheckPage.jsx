@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useAuth } from '../context/AuthContext.jsx';
 import { supabase } from '../lib/supabase.js';
+import { removeSubmissionFiles, uploadSubmissionFiles } from '../lib/projectFiles.js';
 import PageBanner from '../components/PageBanner.jsx';
 import ProjectCardSkeleton from '../components/ProjectCardSkeleton.jsx';
 import FeatureComparisonPanel from '../components/FeatureComparisonPanel.jsx';
@@ -62,7 +64,8 @@ function scopeBadgeLabel(match) {
   return match.origin ? `Worldwide · ${match.origin}` : 'Worldwide Project';
 }
 
-export default function SimilarCheckPage({ draftProposal, navigate }) {
+export default function SimilarCheckPage({ draftProposal, setDraftProposal, navigate }) {
+  const { user } = useAuth();
   const [externalProjects, setExternalProjects] = useState([]);
   const [externalUrl, setExternalUrl] = useState('');
   const [externalError, setExternalError] = useState('');
@@ -80,6 +83,14 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
   const [checkingSimilarity, setCheckingSimilarity] = useState(false);
   const [similarityError, setSimilarityError] = useState('');
   const [similarityChecked, setSimilarityChecked] = useState(false);
+
+  const [submitting, setSubmitting] = useState(false);
+  const [submitPhase, setSubmitPhase] = useState('');
+  const [videoProgress, setVideoProgress] = useState(0);
+  const [submitError, setSubmitError] = useState('');
+  const [submittedResult, setSubmittedResult] = useState(() => draftProposal?.finalSubmissionData || null);
+
+  const isSubmitted = Boolean(submittedResult || draftProposal?.submittedStatus === 'submitted');
 
   const loadExternalReferences = useCallback(async () => {
     setLoadingRefs(true);
@@ -192,6 +203,141 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
 
     void checkProposalSimilarity();
   }, [draftProposal, checkProposalSimilarity]);
+
+  async function handleFinalSubmitProject() {
+    if (!draftProposal || !supabase || !user?.id || submitting || isSubmitted) return;
+    setSubmitError('');
+    setSubmitting(true);
+    setVideoProgress(0);
+    setSubmitPhase('Saving project details…');
+
+    let createdProjectId = null;
+    let uploadedPaths = [];
+
+    try {
+      const description = [
+        `Domain: ${draftProposal.domain}`,
+        `Problem Statement:\n${String(draftProposal.problem || '').trim()}`,
+        `Proposed Solution:\n${String(draftProposal.solution || '').trim()}`,
+        `Key Features:\n${String(draftProposal.features || '').trim()}`,
+      ].join('\n\n');
+
+      const technologies = (draftProposal.tech || '')
+        .split(',')
+        .map((item) => item.trim())
+        .filter(Boolean);
+
+      const teammates = Array.isArray(draftProposal.teammates)
+        ? draftProposal.teammates
+        : String(draftProposal.team || '')
+            .split(',')
+            .map((name) => name.trim())
+            .filter(Boolean);
+
+      const projectId = crypto.randomUUID();
+      const { data: project, error: projectError } = await supabase
+        .from('projects')
+        .insert({
+          id: projectId,
+          college_id: Number(draftProposal.collegeId || user.collegeId),
+          title: String(draftProposal.title || '').trim(),
+          description,
+          features: String(draftProposal.features || '').trim(),
+          domain: draftProposal.domain,
+          technologies,
+          team_name: String(draftProposal.teamName || '').trim(),
+          github_url: (draftProposal.github_url || draftProposal.repo || '').trim(),
+          demo_url: String(draftProposal.demoUrl || '').trim(),
+          student_id: user.id,
+          faculty_guide_id: draftProposal.guideId,
+          status: 'pending',
+          faculty_feedback: null,
+        })
+        .select()
+        .single();
+
+      if (projectError) throw projectError;
+      createdProjectId = project.id;
+
+      if (teammates.length > 0) {
+        const teamRows = teammates.map((memberName) => ({
+          project_id: project.id,
+          member_name: memberName,
+          member_email: '',
+        }));
+        const { error: teamError } = await supabase
+          .from('project_team_members')
+          .insert(teamRows);
+        if (teamError) {
+          throw new Error(`Project saved, but teammates could not be saved: ${teamError.message}`);
+        }
+      }
+
+      const reportFile = draftProposal.reportFile || null;
+      const videoFile = draftProposal.videoFile || null;
+
+      if (reportFile || videoFile) {
+        setSubmitPhase(
+          reportFile && videoFile
+            ? 'Uploading optional project report & demo video…'
+            : reportFile
+              ? 'Uploading project report…'
+              : 'Uploading demo video…',
+        );
+      }
+
+      const uploads = await uploadSubmissionFiles({
+        userId: user.id,
+        projectId: project.id,
+        reportFile,
+        videoFile,
+        onVideoProgress: setVideoProgress,
+      });
+      uploadedPaths = uploads.uploadedPaths;
+
+      setSubmitPhase('Submitting project & notifying assigned faculty…');
+      const { data: finalData, error: submitErr } = await supabase.rpc('submit_project_final', {
+        p_project_id: project.id,
+        p_demo_url: String(draftProposal.demoUrl || '').trim(),
+        p_report_path: uploads.reportPath || null,
+        p_demo_video_path: uploads.videoPath || null,
+      });
+      if (submitErr) throw submitErr;
+
+      setSubmittedResult(finalData);
+      if (finalData?.analysis) {
+        setAnalysisData(finalData.analysis);
+        setScopes(finalData.analysis.scopes || scopes);
+        setOverallSimilarity(finalData.overallSimilarity ?? overallSimilarity);
+      }
+      setDraftProposal?.((prev) => (prev ? {
+        ...prev,
+        projectId: project.id,
+        submittedInOneStep: true,
+        submittedStatus: 'submitted',
+        finalSubmissionData: finalData,
+      } : prev));
+    } catch (err) {
+      if (uploadedPaths.length > 0) {
+        try {
+          await removeSubmissionFiles(uploadedPaths);
+        } catch {
+          // Best-effort cleanup
+        }
+      }
+      if (createdProjectId) {
+        try {
+          await supabase.projects.delete(createdProjectId);
+        } catch {
+          // Best-effort cleanup
+        }
+      }
+      setSubmitError(err.message || 'Could not submit your project.');
+    } finally {
+      setSubmitting(false);
+      setSubmitPhase('');
+    }
+  }
 
   async function addExternalProject(event) {
     event.preventDefault();
@@ -623,20 +769,21 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
         )}
       </section>
 
-      {/* Confirmation & Continue */}
+      {/* Confirmation & Submit */}
       <section className="pv-card border-sand-200 bg-sand-50/70 p-6">
-        {draftProposal.submittedInOneStep && !submissionBlocked && (() => {
-          const notify = draftProposal?.finalSubmissionData?.facultyNotification;
+        {isSubmitted && !submissionBlocked && (() => {
+          const activeFinal = submittedResult || draftProposal?.finalSubmissionData;
+          const notify = activeFinal?.facultyNotification;
           return (
             <div className="pv-alert-success mb-4 space-y-2">
               <p className="font-bold">
-                {draftProposal?.finalSubmissionData?.hasReport && draftProposal?.finalSubmissionData?.hasVideo
-                  ? 'Project, Report PDF/DOCX, Demo Video & Live Demo Submitted in 1 Step ✓'
+                {activeFinal?.hasReport && activeFinal?.hasVideo
+                  ? 'Project, Report PDF/DOCX, Demo Video & Live Demo Submitted ✓'
                   : 'Project & Live Demo Submitted ✓ (Optional Report / Demo Video Can Be Uploaded Later)'}
               </p>
               <p className="text-sm">
                 Your submission has been delivered directly to your assigned faculty guide ({draftProposal.facultyName || notify?.recipientName || 'Faculty Guide'}).
-                {(!draftProposal?.finalSubmissionData?.hasReport || !draftProposal?.finalSubmissionData?.hasVideo)
+                {(!activeFinal?.hasReport || !activeFinal?.hasVideo)
                   && ' Whenever your optional PDF/DOCX report or demo video is ready, upload it anytime from My Projects.'}
               </p>
               {notify && (
@@ -669,6 +816,29 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
           );
         })()}
 
+        {submitError && (
+          <div role="alert" className="pv-alert-error mb-4">
+            {submitError}
+          </div>
+        )}
+
+        {submitting && (
+          <div className="mb-4 rounded-xl border border-brand-200 bg-white p-3.5" aria-live="polite">
+            <div className="flex justify-between text-xs font-bold text-slate-700">
+              <span>{submitPhase || 'Submitting project…'}</span>
+              {videoProgress > 0 && <span>{videoProgress}%</span>}
+            </div>
+            {videoProgress > 0 && (
+              <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-200">
+                <div
+                  className="h-full rounded-full bg-brand-600 transition-all duration-300"
+                  style={{ width: `${videoProgress}%` }}
+                />
+              </div>
+            )}
+          </div>
+        )}
+
         {submissionBlocked && (
           <div className="pv-alert-error mb-4">
             <p className="font-bold">Submission Blocked (&gt;80%)</p>
@@ -691,51 +861,68 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
           Similarity percentages reflect overlapping PDF/DOCX report text, GitHub source code, technologies, and key features across Inside College, Outside College, and Worldwide sources.
         </p>
 
-        {!draftProposal.submittedInOneStep && (
+        {!isSubmitted && (
           <label className="mt-4 flex items-start gap-3 text-sm font-medium text-slate-700">
             <input
               type="checkbox"
               checked={confirmed}
+              disabled={submitting}
               onChange={(event) => setConfirmed(event.target.checked)}
               className="mt-1 h-4 w-4 rounded border-slate-300"
             />
             <span>
-              I have reviewed the Inside College, Outside College, and Worldwide similarity results and am ready to continue.
+              I have reviewed the Inside College, Outside College, and Worldwide similarity results and am ready to submit to {draftProposal.facultyName || 'my faculty guide'}.
             </span>
           </label>
         )}
 
         <div className="mt-5 flex flex-wrap gap-3">
-          <button
-            type="button"
-            disabled={
-              (!confirmed && !draftProposal.submittedInOneStep) ||
-              !similarityChecked ||
-              checkingSimilarity ||
-              submissionBlocked ||
-              !!similarityError
-            }
-            onClick={() => navigate('dashboard')}
-            className="pv-btn-primary"
-          >
-            Continue to Dashboard
-          </button>
-          {!draftProposal.submittedInOneStep && (
-            <button
-              type="button"
-              onClick={() => navigate('propose')}
-              className="pv-btn-secondary"
-            >
-              Edit Submission
-            </button>
+          {!isSubmitted ? (
+            <>
+              <button
+                type="button"
+                disabled={
+                  submitting ||
+                  !confirmed ||
+                  !similarityChecked ||
+                  checkingSimilarity ||
+                  submissionBlocked ||
+                  !!similarityError
+                }
+                onClick={handleFinalSubmitProject}
+                className="pv-btn-primary"
+              >
+                {submitting
+                  ? (submitPhase || 'Submitting Project…')
+                  : `Submit Proposal to ${draftProposal.facultyName || 'Faculty'} →`}
+              </button>
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => navigate('propose')}
+                className="pv-btn-secondary"
+              >
+                ← Edit Submission
+              </button>
+            </>
+          ) : (
+            <>
+              <button
+                type="button"
+                onClick={() => navigate('dashboard')}
+                className="pv-btn-primary"
+              >
+                Continue to Dashboard
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate('my-projects')}
+                className="pv-btn-secondary"
+              >
+                View My Projects
+              </button>
+            </>
           )}
-          <button
-            type="button"
-            onClick={() => navigate('my-projects')}
-            className="pv-btn-secondary"
-          >
-            View My Projects
-          </button>
         </div>
       </section>
     </div>

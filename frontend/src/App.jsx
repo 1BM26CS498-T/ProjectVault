@@ -225,9 +225,9 @@ function AppContent() {
       case 'project-detail':
         return <ProjectDetailPage id={route.params.id} navigate={navigate} />;
       case 'propose':
-        return <SubmitProposalPage setDraftProposal={setDraftProposal} navigate={navigate} editId={route.params.id} />;
+        return <SubmitProposalPage setDraftProposal={setDraftProposal} draftProposal={draftProposal} navigate={navigate} editId={route.params.id} />;
       case 'similar':
-        return <SimilarCheckPage draftProposal={draftProposal} navigate={navigate} />;
+        return <SimilarCheckPage draftProposal={draftProposal} setDraftProposal={setDraftProposal} navigate={navigate} />;
       case 'proposals':
         return <MyProposalsPage navigate={navigate} />;
       case 'proposal-detail':

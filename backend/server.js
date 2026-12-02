@@ -677,11 +677,18 @@ async function ensureMessagesTable() {
   return messagesTableReadyPromise;
 }
 
-async function sendMail({ to, subject, text, html }) {
+async function sendMail({ to, subject, text, html, replyTo = null }) {
   if (!isSmtpConfigured()) {
     throw httpError(503, 'Direct SMTP email is not configured yet. Set up Gmail / SMTP in Admin Dashboard or .env.local.', 'email_not_configured');
   }
-  await activeMailer.sendMail({ from: activeSmtpConfig.from, to, subject, text, html });
+  await activeMailer.sendMail({
+    from: activeSmtpConfig.from || activeSmtpConfig.user,
+    to,
+    ...(replyTo ? { replyTo } : {}),
+    subject,
+    text,
+    html,
+  });
 }
 
 async function deliverMailAndInbox({
@@ -689,6 +696,7 @@ async function deliverMailAndInbox({
   recipientEmail,
   senderId = null,
   senderName = 'ProjectVault Administrator',
+  replyTo = null,
   subject,
   text,
   html,
@@ -703,7 +711,7 @@ async function deliverMailAndInbox({
 
   if (smtpConfigured) {
     try {
-      await sendMail({ to: recipientEmail, subject, text, html });
+      await sendMail({ to: recipientEmail, subject, text, html, replyTo });
       emailSent = true;
     } catch (err) {
       mailError = err.message || 'SMTP email delivery failed.';
@@ -2111,6 +2119,7 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
           recipientEmail: guide.email,
           senderId: req.user.id,
           senderName: studentName,
+          replyTo: req.user.email,
           subject,
           text,
           html,

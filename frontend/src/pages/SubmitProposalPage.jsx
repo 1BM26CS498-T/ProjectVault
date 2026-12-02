@@ -4,40 +4,37 @@ import { supabase } from '../lib/supabase.js';
 import {
   DEMO_VIDEO_MAX_BYTES,
   REPORT_MAX_BYTES,
-  removeSubmissionFiles,
-  uploadSubmissionFiles,
 } from '../lib/projectFiles.js';
 import PageBanner from '../components/PageBanner.jsx';
 
-export default function SubmitProposalPage({ setDraftProposal, navigate }) {
+export default function SubmitProposalPage({ setDraftProposal, draftProposal, navigate }) {
   const { user } = useAuth();
+
+  const reusableDraft = draftProposal && !draftProposal.submittedStatus ? draftProposal : null;
 
   const [colleges, setColleges] = useState([]);
   const [loadingColleges, setLoadingColleges] = useState(true);
   const [faculty, setFaculty] = useState([]);
   const [loadingFaculty, setLoadingFaculty] = useState(true);
-  const [saving, setSaving] = useState(false);
-  const [submitPhase, setSubmitPhase] = useState('');
-  const [videoProgress, setVideoProgress] = useState(0);
   const [error, setError] = useState('');
 
-  const [reportFile, setReportFile] = useState(null);
-  const [videoFile, setVideoFile] = useState(null);
+  const [reportFile, setReportFile] = useState(() => reusableDraft?.reportFile || null);
+  const [videoFile, setVideoFile] = useState(() => reusableDraft?.videoFile || null);
 
-  const [form, setForm] = useState({
-    title: '',
-    collegeId: '',
-    problem: '',
-    solution: '',
-    features: '',
-    tech: '',
-    domain: 'Web Development',
-    repo: '',
-    demoUrl: '',
-    teamName: '',
-    team: '',
-    guideId: '',
-  });
+  const [form, setForm] = useState(() => ({
+    title: reusableDraft?.title || '',
+    collegeId: reusableDraft?.collegeId ? String(reusableDraft.collegeId) : '',
+    problem: reusableDraft?.problem || '',
+    solution: reusableDraft?.solution || '',
+    features: reusableDraft?.features || '',
+    tech: reusableDraft?.tech || '',
+    domain: reusableDraft?.domain || 'Web Development',
+    repo: reusableDraft?.repo || '',
+    demoUrl: reusableDraft?.demoUrl || '',
+    teamName: reusableDraft?.teamName || '',
+    team: Array.isArray(reusableDraft?.team) ? reusableDraft.team.join(', ') : (reusableDraft?.team || ''),
+    guideId: reusableDraft?.guideId || '',
+  }));
 
   useEffect(() => {
     async function loadCollegesAndFaculty() {
@@ -199,150 +196,41 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
       return;
     }
 
-    setSaving(true);
-    setVideoProgress(0);
-    setSubmitPhase('Saving project details…');
-
-    let createdProjectId = null;
-    let uploadedPaths = [];
-
-    try {
-      const selectedCollege = colleges.find((c) => String(c.id) === String(form.collegeId));
-      const effectiveCollegeId = Number(form.collegeId || user.collegeId);
-      if (!selectedCollege || !effectiveCollegeId) {
-        throw new Error('Please select a college from the list.');
-      }
-
-      const selectedFaculty = faculty.find((member) => member.id === form.guideId);
-      if (!selectedFaculty) {
-        throw new Error('Please select an active faculty guide.');
-      }
-
-      const description = [
-        `Domain: ${form.domain}`,
-        `Problem Statement:\n${form.problem.trim()}`,
-        `Proposed Solution:\n${form.solution.trim()}`,
-        `Key Features:\n${form.features.trim()}`,
-      ].join('\n\n');
-
-      const technologies = form.tech
-        .split(',')
-        .map((item) => item.trim())
-        .filter(Boolean);
-
-      const projectId = crypto.randomUUID();
-      const { data: project, error: projectError } = await supabase
-        .from('projects')
-        .insert({
-          id: projectId,
-          college_id: effectiveCollegeId,
-          title: form.title.trim(),
-          description,
-          features: form.features.trim(),
-          domain: form.domain,
-          technologies,
-          team_name: form.teamName.trim(),
-          github_url: form.repo.trim(),
-          demo_url: form.demoUrl.trim(),
-          student_id: user.id,
-          faculty_guide_id: selectedFaculty.id,
-          status: 'pending',
-          faculty_feedback: null,
-        })
-        .select()
-        .single();
-
-      if (projectError) throw projectError;
-      createdProjectId = project.id;
-
-      if (teammates.length > 0) {
-        const teamRows = teammates.map((memberName) => ({
-          project_id: project.id,
-          member_name: memberName,
-          member_email: '',
-        }));
-
-        const { error: teamError } = await supabase
-          .from('project_team_members')
-          .insert(teamRows);
-
-        if (teamError) {
-          throw new Error(`Project saved, but teammates could not be saved: ${teamError.message}`);
-        }
-      }
-
-      if (reportFile || videoFile) {
-        setSubmitPhase(
-          reportFile && videoFile
-            ? 'Uploading project report & demo video…'
-            : reportFile
-              ? 'Uploading project report…'
-              : 'Uploading demo video…',
-        );
-      }
-      const uploads = await uploadSubmissionFiles({
-        userId: user.id,
-        projectId: project.id,
-        reportFile: reportFile || null,
-        videoFile: videoFile || null,
-        onVideoProgress: setVideoProgress,
-      });
-      uploadedPaths = uploads.uploadedPaths;
-
-      setSubmitPhase(
-        reportFile
-          ? 'Checking PDF report, GitHub source code & 3-scope similarity…'
-          : 'Checking GitHub source code & 3-scope similarity…',
-      );
-      const { data: finalData, error: submitError } = await supabase.rpc('submit_project_final', {
-        p_project_id: project.id,
-        p_demo_url: form.demoUrl.trim(),
-        p_report_path: uploads.reportPath || null,
-        p_demo_video_path: uploads.videoPath || null,
-      });
-
-      if (submitError) {
-        throw submitError;
-      }
-
-      const draft = {
-        ...form,
-        team: teammates,
-        teamName: form.teamName.trim(),
-        studentName: user.name,
-        studentId: user.id,
-        collegeId: effectiveCollegeId,
-        college: selectedCollege.college_name || user.college,
-        projectId: project.id,
-        facultyName: selectedFaculty.full_name,
-        submittedInOneStep: true,
-        finalSubmissionData: finalData || null,
-        submittedStatus: 'submitted',
-      };
-
-      setDraftProposal(draft);
-      navigate('similar');
-    } catch (err) {
-      // Clean up temporary uploads & incomplete pending project so user can revise & retry cleanly
-      if (uploadedPaths.length > 0) {
-        try {
-          await removeSubmissionFiles(uploadedPaths);
-        } catch {
-          // Best-effort cleanup
-        }
-      }
-      if (createdProjectId) {
-        try {
-          await supabase.projects.delete(createdProjectId);
-        } catch {
-          // Best-effort cleanup
-        }
-      }
-      setError(err.message || 'Could not complete project submission.');
-    } finally {
-      setSaving(false);
-      setSubmitPhase('');
+    const selectedCollege = colleges.find((c) => String(c.id) === String(form.collegeId));
+    const effectiveCollegeId = Number(form.collegeId || user.collegeId);
+    if (!selectedCollege || !effectiveCollegeId) {
+      setError('Please select a college from the list.');
+      return;
     }
+
+    const selectedFaculty = faculty.find((member) => member.id === form.guideId);
+    if (!selectedFaculty) {
+      setError('Please select an active faculty guide.');
+      return;
+    }
+
+    const draft = {
+      ...form,
+      team: form.team.trim(),
+      teammates,
+      teamName: form.teamName.trim(),
+      repo: form.repo.trim(),
+      github_url: form.repo.trim(),
+      demoUrl: form.demoUrl.trim(),
+      studentName: user.name,
+      studentId: user.id,
+      collegeId: effectiveCollegeId,
+      college: selectedCollege.college_name || user.college,
+      facultyName: selectedFaculty.full_name,
+      reportFile: reportFile || null,
+      videoFile: videoFile || null,
+      submittedInOneStep: false,
+      submittedStatus: null,
+      finalSubmissionData: null,
+    };
+
+    setDraftProposal(draft);
+    navigate('similar');
   }
 
   const requiredFields = [
@@ -580,7 +468,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
                 Deployed Live Link *, Demo Video (Optional) &amp; Project Report (Optional)
               </p>
               <p className="mt-0.5 text-xs leading-5 text-slate-600">
-                Your Deployed Live Link is required now. Both <strong>Project Report (PDF/DOCX)</strong> and <strong>Demo Video</strong> are optional during initial submission and can be uploaded later from <strong>My Projects</strong> whenever ready. Submissions above 80% similarity (including GitHub source code) are automatically blocked.
+                Your Deployed Live Link is required. Both <strong>Project Report (PDF/DOCX)</strong> and <strong>Demo Video</strong> are optional and can be uploaded later from <strong>My Projects</strong>. Nothing is uploaded yet — click <strong>Check Similarity</strong> below first to review similarity results before submitting.
               </p>
             </div>
 
@@ -638,23 +526,6 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
                 <p className="mt-1 text-xs text-slate-500">Deployed app or walkthrough URL</p>
               </div>
             </div>
-
-            {saving && (
-              <div className="rounded-xl border border-brand-200 bg-white p-3" aria-live="polite">
-                <div className="flex justify-between text-xs font-bold text-slate-700">
-                  <span>{submitPhase || 'Submitting project…'}</span>
-                  {videoProgress > 0 && <span>{videoProgress}%</span>}
-                </div>
-                {videoProgress > 0 && (
-                  <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-200">
-                    <div
-                      className="h-full rounded-full bg-brand-600 transition-all duration-300"
-                      style={{ width: `${videoProgress}%` }}
-                    />
-                  </div>
-                )}
-              </div>
-            )}
           </section>
 
           <div className="grid gap-4 md:grid-cols-2">
@@ -690,7 +561,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
         <div className="flex flex-wrap justify-end gap-3 border-t border-slate-100 pt-5">
           <button
             type="button"
-            disabled={saving}
+            disabled={loadingFaculty || loadingColleges}
             onClick={() => navigate('dashboard')}
             className="pv-btn-secondary"
           >
@@ -698,18 +569,10 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
           </button>
           <button
             type="submit"
-            disabled={saving || loadingFaculty || faculty.length === 0}
+            disabled={loadingFaculty || faculty.length === 0}
             className="pv-btn-primary"
           >
-            {saving
-              ? (submitPhase || 'Uploading & Checking Similarity...')
-              : reportFile && videoFile
-                ? 'Submit Project, Report & Video →'
-                : reportFile
-                  ? 'Submit Project & Report →'
-                  : videoFile
-                    ? 'Submit Project & Demo Video →'
-                    : 'Submit Project & Live Demo Link →'}
+            Check Similarity →
           </button>
         </div>
       </form>
