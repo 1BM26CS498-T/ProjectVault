@@ -814,6 +814,7 @@ async function deliverMailAndInbox({
   return {
     emailSent,
     smtpConfigured,
+    fromEmail: activeSmtpConfig?.from || activeSmtpConfig?.user || null,
     savedInApp: Boolean(savedMessage),
     messageId: savedMessage?.id || null,
     mailError,
@@ -1988,6 +1989,10 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
     const effectiveReportPath = submittedReportPath || existingProject.report_path || null;
     const effectiveVideoPath = submittedVideoPath || existingProject.demo_video_path || null;
 
+    if (!effectiveVideoPath) {
+      throw httpError(400, 'Upload your demo video before submitting this proposal.');
+    }
+
     if (effectiveReportPath && effectiveVideoPath && effectiveReportPath === effectiveVideoPath) {
       throw httpError(400, 'Report and demo video must be separate files.');
     }
@@ -2100,113 +2105,17 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
     await client.query('COMMIT');
     transactionOpen = false;
 
-    let facultyNotification = null;
-    try {
-      const { rows: facultyRows } = await pool.query(
-        `SELECT p.id, p.email, p.full_name, c.college_name
-           FROM profiles p
-           LEFT JOIN colleges c ON c.id = $2
-          WHERE p.id = $1`,
-        [existingProject.faculty_guide_id, existingProject.college_id],
-      );
-      const guide = facultyRows[0];
-      if (guide?.email) {
-        const studentName = req.user.full_name || existingProject.student_name || req.user.email;
-        const collegeName = guide.college_name || 'your college';
-        const reviewUrl = `${resolveClientOrigin(req)}/#/final-verification`;
-        const simSummary = `${similarityResult.overallSimilarity}%${similarityResult.needsTeacherApproval ? ' (70%–80% Teacher Approval Band)' : ''}`;
-        const reportStateLabel = effectiveReportPath
-          ? 'Attached (PDF/DOCX)'
-          : 'Optional / Pending later upload';
-        const videoStateLabel = effectiveVideoPath
-          ? 'Attached (Demo Video)'
-          : 'Optional / Not uploaded yet';
-
-        const esc = (v) => String(v || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-        const subject = isLateDeliverableUpload
-          ? `Project Deliverables Updated for Verification: "${existingProject.title}"`
-          : `New Project Submission Assigned: "${existingProject.title}"`;
-        const introLine = isLateDeliverableUpload
-          ? `${studentName} uploaded additional deliverable file(s) for "${existingProject.title}".`
-          : `${studentName} has submitted project "${existingProject.title}" to you for faculty verification.`;
-
-        const techListText = Array.isArray(existingProject.technologies) && existingProject.technologies.length
-          ? existingProject.technologies.join(', ')
-          : null;
-        const featurePreview = String(existingProject.features || '')
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter(Boolean)
-          .slice(0, 5)
-          .join(' • ');
-
-        const text = [
-          `Hello ${guide.full_name || 'Faculty Guide'},`,
-          '',
-          introLine,
-          '',
-          `Project Title: ${existingProject.title}`,
-          `Student: ${studentName} (${req.user.email})`,
-          `College: ${collegeName}`,
-          existingProject.team_name ? `Team: ${existingProject.team_name}` : null,
-          existingProject.domain ? `Domain: ${existingProject.domain}` : null,
-          techListText ? `Technologies: ${techListText}` : null,
-          featurePreview ? `Key Features: ${featurePreview}` : null,
-          `Report Status: ${reportStateLabel}`,
-          `Demo Video: ${videoStateLabel}`,
-          `Similarity Score: ${simSummary}`,
-          existingProject.github_url ? `GitHub Repository: ${existingProject.github_url}` : null,
-          `Live Demo Link: ${parsedDemoUrl.toString()}`,
-          '',
-          `Review & verify the submission in ProjectVault:`,
-          reviewUrl,
-          '',
-          'Regards,',
-          'ProjectVault Notifications',
-        ].filter((line) => line !== null).join('\n');
-
-        const html = `
-          <p>Hello <strong>${esc(guide.full_name || 'Faculty Guide')}</strong>,</p>
-          <p>${esc(introLine)}</p>
-          <ul>
-            <li><strong>Project Title:</strong> ${esc(existingProject.title)}</li>
-            <li><strong>Student:</strong> ${esc(studentName)} (${esc(req.user.email)})</li>
-            <li><strong>College:</strong> ${esc(collegeName)}</li>
-            ${existingProject.team_name ? `<li><strong>Team:</strong> ${esc(existingProject.team_name)}</li>` : ''}
-            ${existingProject.domain ? `<li><strong>Domain:</strong> ${esc(existingProject.domain)}</li>` : ''}
-            ${techListText ? `<li><strong>Technologies:</strong> ${esc(techListText)}</li>` : ''}
-            ${featurePreview ? `<li><strong>Key Features:</strong> ${esc(featurePreview)}</li>` : ''}
-            <li><strong>Report Status:</strong> ${esc(reportStateLabel)}</li>
-            <li><strong>Demo Video:</strong> ${esc(videoStateLabel)}</li>
-            <li><strong>Similarity Score:</strong> ${esc(simSummary)}</li>
-            ${existingProject.github_url ? `<li><strong>GitHub:</strong> <a href="${esc(existingProject.github_url)}">${esc(existingProject.github_url)}</a></li>` : ''}
-            <li><strong>Live Demo:</strong> <a href="${esc(parsedDemoUrl.toString())}">${esc(parsedDemoUrl.toString())}</a></li>
-          </ul>
-          <p><a href="${esc(reviewUrl)}">Open Final Verification Queue in ProjectVault</a></p>
-        `.trim();
-
-        const delivery = await deliverMailAndInbox({
-          recipientId: guide.id,
-          recipientEmail: guide.email,
-          senderId: req.user.id,
-          senderName: studentName,
-          replyTo: req.user.email,
-          subject,
-          text,
-          html,
-          messageType: 'submission_notice',
-          actionUrl: reviewUrl,
-        });
-
-        facultyNotification = {
-          recipientName: guide.full_name || 'Faculty Guide',
-          recipientEmail: guide.email,
-          ...delivery,
-        };
-      }
-    } catch (notifyErr) {
-      console.warn('Could not notify assigned faculty guide:', notifyErr.message);
-    }
+    const facultyNotification = await sendProjectFacultyNotification({
+      req,
+      project: existingProject,
+      studentUser: req.user,
+      effectiveReportPath,
+      effectiveVideoPath,
+      demoUrl: parsedDemoUrl.toString(),
+      overallSimilarity: similarityResult.overallSimilarity,
+      needsTeacherApproval: similarityResult.needsTeacherApproval,
+      isLateDeliverableUpload,
+    });
 
     res.json({
       data: {
@@ -2236,6 +2145,222 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
   } finally {
     client.release();
   }
+}));
+
+/**
+ * Notify the selected faculty guide via Admin Gmail/SMTP and ProjectVault Inbox
+ * whenever a proposal is submitted, updated, or manually re-notified.
+ */
+async function sendProjectFacultyNotification({
+  req,
+  project,
+  studentUser = null,
+  effectiveReportPath = null,
+  effectiveVideoPath = null,
+  demoUrl = null,
+  overallSimilarity = null,
+  needsTeacherApproval = false,
+  isLateDeliverableUpload = false,
+}) {
+  if (!project?.faculty_guide_id) return null;
+
+  try {
+    await ensureStoredSmtpLoaded();
+    const [{ rows: facultyRows }, { rows: adminRows }] = await Promise.all([
+      pool.query(
+        `SELECT p.id, p.email, p.full_name, c.college_name
+           FROM profiles p
+           LEFT JOIN colleges c ON c.id = $2
+          WHERE p.id = $1`,
+        [project.faculty_guide_id, project.college_id],
+      ),
+      pool.query(
+        `SELECT email, full_name
+           FROM profiles
+          WHERE role = 'admin' AND status = 'Active'
+          ORDER BY created_at ASC
+          LIMIT 1`,
+      ),
+    ]);
+
+    const guide = facultyRows[0];
+    if (!guide?.email) return null;
+
+    const adminAccount = adminRows[0] || null;
+    const studentName = studentUser?.full_name || project.student_name || studentUser?.email || 'Student';
+    const studentEmail = studentUser?.email || project.student_email || '';
+    const collegeName = guide.college_name || 'your college';
+    const reviewUrl = `${resolveClientOrigin(req)}/#/final-verification`;
+    const simSummary = Number.isFinite(Number(overallSimilarity))
+      ? `${overallSimilarity}%${needsTeacherApproval ? ' (70%–80% Teacher Approval Band)' : ''}`
+      : 'Pending / Available in Final Verification';
+    const reportStateLabel = effectiveReportPath
+      ? 'Attached (PDF/DOCX)'
+      : 'Optional / Pending later upload';
+    const videoStateLabel = effectiveVideoPath
+      ? 'Attached (Demo Video)'
+      : 'Pending upload';
+    const effectiveDemo = demoUrl || project.demo_url || '';
+
+    const esc = (v) => String(v || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+    const subject = isLateDeliverableUpload
+      ? `Action Required: Updated Deliverables Ready to Verify for "${project.title}"`
+      : `Action Required: Check, Approve & Verify Proposal "${project.title}"`;
+    const introLine = isLateDeliverableUpload
+      ? `${studentName} uploaded updated deliverable file(s) for "${project.title}". Please check and verify the updated proposal in ProjectVault.`
+      : `You have been selected by ${studentName} as the Faculty Guide. You have a proposal assigned to check, approve, and verify: "${project.title}". Please review the project details, demo video, live demo link, and similarity results in ProjectVault.`;
+
+    const techListText = Array.isArray(project.technologies) && project.technologies.length
+      ? project.technologies.join(', ')
+      : null;
+    const featurePreview = String(project.features || '')
+      .split(/\r?\n/)
+      .map((line) => line.trim())
+      .filter(Boolean)
+      .slice(0, 5)
+      .join(' • ');
+
+    const adminLabel = adminAccount?.full_name
+      ? `${adminAccount.full_name} (Admin)`
+      : 'ProjectVault Administration';
+    const fromDisplayEmail = activeSmtpConfig?.from || activeSmtpConfig?.user || adminAccount?.email || null;
+
+    const text = [
+      `Hello ${guide.full_name || 'Faculty Guide'},`,
+      '',
+      introLine,
+      '',
+      `Assigned Faculty Guide: ${guide.full_name || 'Faculty Guide'} (${guide.email})`,
+      `Project Title: ${project.title}`,
+      `Student: ${studentName}${studentEmail ? ` (${studentEmail})` : ''}`,
+      `College: ${collegeName}`,
+      project.team_name ? `Team: ${project.team_name}` : null,
+      project.domain ? `Domain: ${project.domain}` : null,
+      techListText ? `Technologies: ${techListText}` : null,
+      featurePreview ? `Key Features: ${featurePreview}` : null,
+      `Report Status: ${reportStateLabel}`,
+      `Demo Video: ${videoStateLabel}`,
+      `Similarity Score: ${simSummary}`,
+      project.github_url ? `GitHub Repository: ${project.github_url}` : null,
+      effectiveDemo ? `Live Demo Link: ${effectiveDemo}` : null,
+      '',
+      'Please check, verify, and approve this proposal in ProjectVault:',
+      reviewUrl,
+      '',
+      'Regards,',
+      fromDisplayEmail ? `${adminLabel} (${fromDisplayEmail})` : adminLabel,
+    ].filter((line) => line !== null).join('\n');
+
+    const html = `
+      <p>Hello <strong>${esc(guide.full_name || 'Faculty Guide')}</strong>,</p>
+      <p>${esc(introLine)}</p>
+      <ul>
+        <li><strong>Assigned Faculty Guide:</strong> ${esc(guide.full_name || 'Faculty Guide')} (${esc(guide.email)})</li>
+        <li><strong>Project Title:</strong> ${esc(project.title)}</li>
+        <li><strong>Student:</strong> ${esc(studentName)}${studentEmail ? ` (${esc(studentEmail)})` : ''}</li>
+        <li><strong>College:</strong> ${esc(collegeName)}</li>
+        ${project.team_name ? `<li><strong>Team:</strong> ${esc(project.team_name)}</li>` : ''}
+        ${project.domain ? `<li><strong>Domain:</strong> ${esc(project.domain)}</li>` : ''}
+        ${techListText ? `<li><strong>Technologies:</strong> ${esc(techListText)}</li>` : ''}
+        ${featurePreview ? `<li><strong>Key Features:</strong> ${esc(featurePreview)}</li>` : ''}
+        <li><strong>Report Status:</strong> ${esc(reportStateLabel)}</li>
+        <li><strong>Demo Video:</strong> ${esc(videoStateLabel)}</li>
+        <li><strong>Similarity Score:</strong> ${esc(simSummary)}</li>
+        ${project.github_url ? `<li><strong>GitHub:</strong> <a href="${esc(project.github_url)}">${esc(project.github_url)}</a></li>` : ''}
+        ${effectiveDemo ? `<li><strong>Live Demo:</strong> <a href="${esc(effectiveDemo)}">${esc(effectiveDemo)}</a></li>` : ''}
+      </ul>
+      <p><a href="${esc(reviewUrl)}"><strong>Check, Verify &amp; Approve Proposal in ProjectVault</strong></a></p>
+      <p style="color:#475569;font-size:12px;">Sent via ${esc(adminLabel)}${fromDisplayEmail ? ` (${esc(fromDisplayEmail)})` : ''}</p>
+    `.trim();
+
+    const delivery = await deliverMailAndInbox({
+      recipientId: guide.id,
+      recipientEmail: guide.email,
+      senderId: studentUser?.id || req.user?.id || null,
+      senderName: `${adminLabel} · ${studentName}`,
+      replyTo: studentEmail || null,
+      subject,
+      text,
+      html,
+      messageType: 'submission_notice',
+      actionUrl: reviewUrl,
+    });
+
+    return {
+      recipientName: guide.full_name || 'Faculty Guide',
+      recipientEmail: guide.email,
+      fromEmail: delivery.fromEmail || fromDisplayEmail,
+      ...delivery,
+    };
+  } catch (notifyErr) {
+    console.warn('Could not notify assigned faculty guide:', notifyErr.message);
+    return null;
+  }
+}
+
+app.post('/api/projects/:projectId/notify-faculty', authOptional, loadAuthenticatedProfile, requireAuth, asyncRoute(async (req, res) => {
+  const { projectId } = req.params;
+  if (!isUuid(projectId)) {
+    throw httpError(400, 'Invalid project id.');
+  }
+
+  const { rows: projectRows } = await pool.query(
+    `SELECT p.*, s.full_name AS student_name, s.email AS student_email
+       FROM projects p
+       LEFT JOIN profiles s ON s.id = p.student_id
+      WHERE p.id = $1`,
+    [projectId],
+  );
+  const project = projectRows[0];
+  if (!project) {
+    throw httpError(404, 'Project not found.');
+  }
+
+  const isAllowed = project.student_id === req.user.id
+    || project.faculty_guide_id === req.user.id
+    || (req.user.role === 'admin' && String(project.college_id) === String(req.user.college_id));
+  if (!isAllowed) {
+    throw httpError(403, 'You do not have permission to send a faculty notification for this project.');
+  }
+  if (!project.faculty_guide_id) {
+    throw httpError(400, 'No faculty guide is assigned to this project yet.');
+  }
+
+  const { rows: simRows } = await pool.query(
+    `SELECT overall_similarity, review_band
+       FROM project_similarity_checks
+      WHERE project_id = $1
+      ORDER BY created_at DESC
+      LIMIT 1`,
+    [projectId],
+  );
+  const latestSim = simRows[0] || null;
+  const overallSimilarity = latestSim ? Number(latestSim.overall_similarity) : null;
+  const needsTeacherApproval = latestSim
+    ? (latestSim.review_band === 'teacher_approval' || (overallSimilarity >= 70 && overallSimilarity <= 80))
+    : false;
+
+  const notification = await sendProjectFacultyNotification({
+    req,
+    project,
+    studentUser: {
+      id: project.student_id,
+      full_name: project.student_name,
+      email: project.student_email,
+    },
+    effectiveReportPath: project.report_path,
+    effectiveVideoPath: project.demo_video_path,
+    demoUrl: project.demo_url,
+    overallSimilarity,
+    needsTeacherApproval,
+    isLateDeliverableUpload: false,
+  });
+
+  if (!notification) {
+    throw httpError(500, 'Could not find assigned faculty guide email to send notification.');
+  }
+
+  res.json({ data: notification, error: null });
 }));
 
 

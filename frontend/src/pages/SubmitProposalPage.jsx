@@ -179,16 +179,19 @@ export default function SubmitProposalPage({ setDraftProposal, draftProposal, na
       }
     }
 
-    if (videoFile) {
-      const videoExt = videoFile.name.split('.').pop()?.toLowerCase();
-      if (!['mp4', 'mov', 'webm', 'm4v'].includes(videoExt || '')) {
-        setError('Demo Video must be MP4, MOV, WEBM, or M4V.');
-        return;
-      }
-      if (videoFile.size > DEMO_VIDEO_MAX_BYTES) {
-        setError('The demo video must be 500 MB or smaller.');
-        return;
-      }
+    if (!videoFile) {
+      setError('Demo Video is required for every proposal.');
+      return;
+    }
+
+    const videoExt = videoFile.name.split('.').pop()?.toLowerCase();
+    if (!['mp4', 'mov', 'webm', 'm4v'].includes(videoExt || '')) {
+      setError('Demo Video must be MP4, MOV, WEBM, or M4V.');
+      return;
+    }
+    if (videoFile.size > DEMO_VIDEO_MAX_BYTES) {
+      setError('The demo video must be 500 MB or smaller.');
+      return;
     }
 
     if (!supabase || !user.collegeId) {
@@ -243,6 +246,7 @@ export default function SubmitProposalPage({ setDraftProposal, draftProposal, na
     form.tech,
     form.repo,
     form.demoUrl,
+    videoFile ? 'ok' : '',
     form.teamName,
     form.team,
   ];
@@ -252,9 +256,9 @@ export default function SubmitProposalPage({ setDraftProposal, draftProposal, na
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <PageBanner
-        eyebrow="Single-Step Submission · Report & Demo Video Optional"
+        eyebrow="Proposal Verification · Demo Video Mandatory"
         title="Submit Project & Deployed Link"
-        subtitle="Upload your proposal details, GitHub code link, and deployed live demo link right away. Both Project Report (PDF/DOCX) and Demo Video are optional right now and can be uploaded later from My Projects."
+        subtitle="Provide your proposal details, GitHub code link, Demo Video (required), and deployed live demo link. Project Report (PDF/DOCX) is optional and can be uploaded later from My Projects."
         image="/images/collaboration-studio.jpg"
         compact
       >
@@ -465,10 +469,10 @@ export default function SubmitProposalPage({ setDraftProposal, draftProposal, na
           <section className="space-y-4 rounded-2xl border border-brand-200/80 bg-brand-50/40 p-4 sm:p-5">
             <div>
               <p className="text-sm font-extrabold text-slate-900">
-                Deployed Live Link *, Demo Video (Optional) &amp; Project Report (Optional)
+                Deployed Live Link *, Demo Video * &amp; Project Report (Optional)
               </p>
               <p className="mt-0.5 text-xs leading-5 text-slate-600">
-                Your Deployed Live Link is required. Both <strong>Project Report (PDF/DOCX)</strong> and <strong>Demo Video</strong> are optional and can be uploaded later from <strong>My Projects</strong>. Nothing is uploaded yet — click <strong>Check Similarity</strong> below first to review similarity results before submitting.
+                Your <strong>Demo Video</strong> and <strong>Deployed Live Link</strong> are required for every proposal. <strong>Project Report (PDF/DOCX)</strong> is optional now and can be uploaded later from <strong>My Projects</strong>. Nothing is uploaded yet — click <strong>Check Similarity</strong> below first to review similarity results before submitting.
               </p>
             </div>
 
@@ -493,11 +497,12 @@ export default function SubmitProposalPage({ setDraftProposal, draftProposal, na
 
               <div>
                 <label htmlFor="proposal-video-file" className="pv-label">
-                  Demo Video (Optional)
+                  Demo Video *
                 </label>
                 <input
                   id="proposal-video-file"
                   type="file"
+                  required
                   accept="video/mp4,video/quicktime,video/webm,video/x-m4v,.mp4,.mov,.webm,.m4v"
                   onChange={(event) => setVideoFile(event.target.files?.[0] || null)}
                   className="pv-input bg-white p-2 text-xs"
@@ -505,7 +510,7 @@ export default function SubmitProposalPage({ setDraftProposal, draftProposal, na
                 <p className="mt-1 truncate text-xs text-slate-500">
                   {videoFile
                     ? `${videoFile.name} · ${(videoFile.size / (1024 * 1024)).toFixed(1)} MB`
-                    : 'Optional now (upload later) · max 500 MB'}
+                    : 'Required · MP4/MOV/WEBM max 500 MB'}
                 </p>
               </div>
 

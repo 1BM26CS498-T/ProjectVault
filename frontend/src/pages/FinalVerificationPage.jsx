@@ -344,13 +344,9 @@ export default function FinalVerificationPage({ navigate }) {
               )}
 
               <div className="space-y-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4">
-                {(!project.report_path || !project.demo_video_path) && (
+                {!project.report_path && (
                   <p className="rounded-lg border border-sand-200 bg-sand-50 px-3 py-1.5 text-xs font-semibold text-sand-900">
-                    {!project.report_path && !project.demo_video_path
-                      ? 'Optional Files Pending · Student submitted Live Demo Link & GitHub repo first (report and demo video can be uploaded later).'
-                      : !project.report_path
-                        ? 'Project Report Optional / Pending · Student can upload the PDF/DOCX report later.'
-                        : 'Demo Video Optional / Not Uploaded · Live Demo Link and Report are ready to inspect.'}
+                    Project Report Optional / Pending · Live Demo Link{project.demo_video_path ? ' and Demo Video are' : ' is'} ready to inspect; student can upload the PDF/DOCX report later.
                   </p>
                 )}
                 <div className="flex flex-wrap items-center gap-2.5">

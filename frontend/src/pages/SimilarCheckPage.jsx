@@ -89,6 +89,8 @@ export default function SimilarCheckPage({ draftProposal, setDraftProposal, navi
   const [videoProgress, setVideoProgress] = useState(0);
   const [submitError, setSubmitError] = useState('');
   const [submittedResult, setSubmittedResult] = useState(() => draftProposal?.finalSubmissionData || null);
+  const [notifyingFaculty, setNotifyingFaculty] = useState(false);
+  const [notifyFeedback, setNotifyFeedback] = useState('');
 
   const isSubmitted = Boolean(submittedResult || draftProposal?.submittedStatus === 'submitted');
 
@@ -206,7 +208,12 @@ export default function SimilarCheckPage({ draftProposal, setDraftProposal, navi
 
   async function handleFinalSubmitProject() {
     if (!draftProposal || !supabase || !user?.id || submitting || isSubmitted) return;
+    if (!draftProposal.videoFile) {
+      setSubmitError('Demo Video is required for every proposal. Go back to Edit Proposal and select a demo video.');
+      return;
+    }
     setSubmitError('');
+    setNotifyFeedback('');
     setSubmitting(true);
     setVideoProgress(0);
     setSubmitPhase('Saving project details…');
@@ -336,6 +343,37 @@ export default function SimilarCheckPage({ draftProposal, setDraftProposal, navi
     } finally {
       setSubmitting(false);
       setSubmitPhase('');
+    }
+  }
+
+  async function handleNotifyFacultyNow() {
+    const projectId = draftProposal?.projectId;
+    if (!projectId || !supabase?.projects?.notifyFaculty || notifyingFaculty) return;
+    setNotifyingFaculty(true);
+    setNotifyFeedback('');
+    try {
+      const { data: refreshedNotify, error: notifyErr } = await supabase.projects.notifyFaculty(projectId);
+      if (notifyErr) throw notifyErr;
+      setSubmittedResult((prev) => ({
+        ...(prev || {}),
+        facultyNotification: refreshedNotify,
+      }));
+      setDraftProposal?.((prev) => (prev ? {
+        ...prev,
+        finalSubmissionData: {
+          ...(prev.finalSubmissionData || {}),
+          facultyNotification: refreshedNotify,
+        },
+      } : prev));
+      setNotifyFeedback(
+        refreshedNotify?.emailSent
+          ? `Email sent via Admin Gmail/SMTP to ${refreshedNotify.recipientName} (${refreshedNotify.recipientEmail}) and delivered to their ProjectVault Inbox.`
+          : `Delivered to ${refreshedNotify?.recipientName || 'Faculty Guide'}'s ProjectVault Inbox. Use Notify via Gmail or Open Mail App below if direct SMTP is not yet enabled.`,
+      );
+    } catch (err) {
+      setNotifyFeedback(err.message || 'Could not re-send faculty notification.');
+    } finally {
+      setNotifyingFaculty(false);
     }
   }
 
@@ -775,40 +813,66 @@ export default function SimilarCheckPage({ draftProposal, setDraftProposal, navi
           const activeFinal = submittedResult || draftProposal?.finalSubmissionData;
           const notify = activeFinal?.facultyNotification;
           return (
-            <div className="pv-alert-success mb-4 space-y-2">
-              <p className="font-bold">
-                {activeFinal?.hasReport && activeFinal?.hasVideo
-                  ? 'Project, Report PDF/DOCX, Demo Video & Live Demo Submitted ✓'
-                  : 'Project & Live Demo Submitted ✓ (Optional Report / Demo Video Can Be Uploaded Later)'}
-              </p>
-              <p className="text-sm">
-                Your submission has been delivered directly to your assigned faculty guide ({draftProposal.facultyName || notify?.recipientName || 'Faculty Guide'}).
-                {(!activeFinal?.hasReport || !activeFinal?.hasVideo)
-                  && ' Whenever your optional PDF/DOCX report or demo video is ready, upload it anytime from My Projects.'}
-              </p>
+            <div className="pv-alert-success mb-4 space-y-3">
+              <div>
+                <p className="font-bold">
+                  {activeFinal?.hasReport
+                    ? 'Project, Demo Video, Report PDF/DOCX & Live Demo Submitted ✓'
+                    : 'Project, Demo Video & Live Demo Submitted ✓ (Optional Report Can Be Uploaded Later)'}
+                </p>
+                <p className="mt-1 text-sm">
+                  Your submission has been assigned directly to your selected faculty guide ({draftProposal.facultyName || notify?.recipientName || 'Faculty Guide'}) to check, approve, and verify.
+                  {!activeFinal?.hasReport
+                    && ' Whenever your optional PDF/DOCX report is ready, upload it anytime from My Projects.'}
+                </p>
+              </div>
               {notify && (
-                <div className="rounded-xl border border-sage-200/80 bg-white/80 px-3 py-2 text-xs text-slate-700">
+                <div className="space-y-2 rounded-xl border border-sage-200/80 bg-white/90 px-3.5 py-3 text-xs text-slate-700">
                   {notify.emailSent ? (
-                    <span className="font-semibold text-sage-800">
-                      Automatic email sent to {notify.recipientName} ({notify.recipientEmail}) and delivered to their ProjectVault Inbox ✓
-                    </span>
+                    <p className="font-semibold text-sage-800">
+                      Automatic email sent {notify.fromEmail ? `from ${notify.fromEmail} ` : ''}to {notify.recipientName} ({notify.recipientEmail}) and delivered to their ProjectVault Inbox ✓
+                    </p>
                   ) : (
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <span>
-                        Delivered to {notify.recipientName}&apos;s ProjectVault Inbox ✓
-                        {!notify.smtpConfigured && ' (Automatic Gmail/SMTP not connected yet in Admin Dashboard.)'}
-                      </span>
-                      {notify.gmailComposeUrl && (
-                        <a
-                          href={notify.gmailComposeUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="font-bold text-brand-700 hover:underline"
-                        >
-                          Notify via Gmail ↗
-                        </a>
-                      )}
-                    </div>
+                    <p className="font-semibold text-slate-800">
+                      Delivered to {notify.recipientName} ({notify.recipientEmail})&apos;s ProjectVault Inbox ✓
+                      {!notify.smtpConfigured && ' · Configure Admin Gmail App Password in Admin Dashboard for zero-click automatic SMTP delivery.'}
+                      {notify.mailError && ` (${notify.mailError})`}
+                    </p>
+                  )}
+
+                  <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                    {draftProposal?.projectId && (
+                      <button
+                        type="button"
+                        disabled={notifyingFaculty}
+                        onClick={handleNotifyFacultyNow}
+                        className="pv-btn-secondary px-3 py-1.5 text-xs"
+                      >
+                        {notifyingFaculty ? 'Sending…' : 'Send / Resend Faculty Email & Inbox'}
+                      </button>
+                    )}
+                    {notify.gmailComposeUrl && (
+                      <a
+                        href={notify.gmailComposeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center rounded-lg border border-brand-200 bg-brand-50 px-3 py-1.5 text-xs font-bold text-brand-800 hover:bg-brand-100"
+                      >
+                        Notify via Gmail ↗
+                      </a>
+                    )}
+                    {notify.mailtoUrl && (
+                      <a
+                        href={notify.mailtoUrl}
+                        className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                      >
+                        Open Mail App ↗
+                      </a>
+                    )}
+                  </div>
+
+                  {notifyFeedback && (
+                    <p className="text-[11px] font-medium text-brand-800">{notifyFeedback}</p>
                   )}
                 </div>
               )}

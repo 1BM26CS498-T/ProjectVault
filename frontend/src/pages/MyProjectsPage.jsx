@@ -30,6 +30,8 @@ export default function MyProjectsPage({ navigate }) {
   const [projectToDelete, setProjectToDelete] = useState(null);
   const [similarityByProject, setSimilarityByProject] = useState({});
   const [analyzingProjectId, setAnalyzingProjectId] = useState(null);
+  const [notifyingId, setNotifyingId] = useState(null);
+  const [notifyByProject, setNotifyByProject] = useState({});
 
   const loadProjects = useCallback(async () => {
     if (!user?.id) {
@@ -51,7 +53,7 @@ export default function MyProjectsPage({ navigate }) {
     try {
       const { data, error: fetchError } = await supabase
         .from('projects')
-        .select('id, title, description, technologies, github_url, demo_url, team_name, report_path, demo_video_path, status, faculty_feedback, created_at, updated_at')
+        .select('id, title, description, technologies, github_url, demo_url, team_name, report_path, demo_video_path, faculty_guide_id, status, faculty_feedback, created_at, updated_at')
         .eq('student_id', user.id)
         .order('created_at', { ascending: false });
 
@@ -151,11 +153,16 @@ export default function MyProjectsPage({ navigate }) {
       return;
     }
 
+    const statusLower = (project.status || 'pending').toLowerCase();
     const form = uploadForms[project.id] || {};
     const effectiveDemoUrl = (form.demoUrl ?? project.demo_url ?? '').trim();
 
     if (!effectiveDemoUrl) {
       setUploadError('Enter your deployed / live demo link before submitting.');
+      return;
+    }
+    if (!project.demo_video_path && !form.videoFile) {
+      setUploadError('Upload your Demo Video (MP4, MOV, or WEBM) before submitting.');
       return;
     }
     if (
@@ -255,10 +262,13 @@ export default function MyProjectsPage({ navigate }) {
         ? ` Combined similarity is ${simPct}% (70–80% range) — sent for teacher approval & publication.`
         : ` Combined similarity: ${simPct}%.`;
       const notify = finalSubmissionData?.facultyNotification;
+      if (notify) {
+        setNotifyByProject((prev) => ({ ...prev, [project.id]: notify }));
+      }
       const mailStatusNote = notify?.emailSent
-        ? ` Notification email sent to ${notify.recipientName} (${notify.recipientEmail}).`
+        ? ` Automatic email sent to ${notify.recipientName} (${notify.recipientEmail}).`
         : notify?.recipientName
-          ? ` Delivered to ${notify.recipientName}'s ProjectVault Inbox.`
+          ? ` Delivered to ${notify.recipientName}'s ProjectVault Inbox (use Gmail / Mail links below if needed).`
           : '';
       setUploadMessage(
         uploads.reportPath && !uploads.videoPath
@@ -269,6 +279,27 @@ export default function MyProjectsPage({ navigate }) {
       setUploadError(submitError.message || 'Could not submit the final project files.');
     } finally {
       setUploadingId(null);
+    }
+  }
+
+  async function handleNotifyFaculty(project) {
+    if (!supabase?.projects?.notifyFaculty || notifyingId) return;
+    setUploadError('');
+    setUploadMessage('');
+    setNotifyingId(project.id);
+    try {
+      const { data: notify, error: notifyError } = await supabase.projects.notifyFaculty(project.id);
+      if (notifyError) throw notifyError;
+      setNotifyByProject((prev) => ({ ...prev, [project.id]: notify }));
+      setUploadMessage(
+        notify?.emailSent
+          ? `Verification email sent ${notify.fromEmail ? `from ${notify.fromEmail} ` : ''}to ${notify.recipientName} (${notify.recipientEmail}) and saved to their ProjectVault Inbox.`
+          : `Notification delivered to ${notify?.recipientName || 'Faculty Guide'}'s ProjectVault Inbox. You can also use Notify via Gmail or Open Mail App on the project card.`,
+      );
+    } catch (err) {
+      setUploadError(err.message || 'Could not notify the assigned faculty guide.');
+    } finally {
+      setNotifyingId(null);
     }
   }
 
@@ -490,10 +521,10 @@ export default function MyProjectsPage({ navigate }) {
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <h3 className="text-base font-extrabold text-slate-900">
                         {statusLower === 'submitted'
-                          ? 'Upload / Update Deliverables & Report'
+                          ? 'Upload / Update Deliverables & Optional Report'
                           : statusLower === 'changes_requested'
                             ? 'Upload Updated Deliverables'
-                            : 'Submit Live Demo Link & Optional Deliverables'}
+                            : 'Submit Live Demo Link, Demo Video * & Optional Report'}
                       </h3>
                       <div className="flex flex-wrap items-center gap-1.5">
                         <span
@@ -509,15 +540,15 @@ export default function MyProjectsPage({ navigate }) {
                           className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
                             project.demo_video_path
                               ? 'border-sage-200 bg-sage-50 text-sage-800'
-                              : 'border-slate-200 bg-white text-slate-700'
+                              : 'border-rose-200 bg-rose-50 text-rose-800'
                           }`}
                         >
-                          {project.demo_video_path ? 'Demo Video Attached ✓' : 'Demo Video Optional'}
+                          {project.demo_video_path ? 'Demo Video Attached ✓' : 'Demo Video Required *'}
                         </span>
                       </div>
                     </div>
                     <p className="mt-1 text-xs leading-5 text-slate-600">
-                      Live Demo Link is required. Both Project Report (PDF/DOCX, max 20 MB) and Demo Video (MP4/MOV/WEBM, max 500 MB) are optional and can be uploaded whenever ready.
+                      Demo Video (MP4/MOV/WEBM, max 500 MB) and Live Demo Link are required. Project Report (PDF/DOCX, max 20 MB) is optional and can be uploaded whenever ready.
                     </p>
 
                     <div className="mt-4 grid gap-4 md:grid-cols-3">
@@ -539,11 +570,12 @@ export default function MyProjectsPage({ navigate }) {
 
                       <div>
                         <label htmlFor={`video-${project.id}`} className="pv-label">
-                          {project.demo_video_path ? 'Replace Demo Video (Optional)' : 'Demo Video (Optional)'}
+                          {project.demo_video_path ? 'Replace Demo Video (Optional)' : 'Demo Video *'}
                         </label>
                         <input
                           id={`video-${project.id}`}
                           type="file"
+                          required={!project.demo_video_path}
                           accept="video/mp4,video/quicktime,video/webm,video/x-m4v,.mp4,.mov,.webm,.m4v"
                           onChange={(event) => updateUploadForm(project.id, 'videoFile', event.target.files?.[0] || null)}
                           className="pv-input bg-white p-2 text-xs"
@@ -553,7 +585,7 @@ export default function MyProjectsPage({ navigate }) {
                             ? `${uploadForms[project.id].videoFile.name} · ${(uploadForms[project.id].videoFile.size / (1024 * 1024)).toFixed(1)} MB`
                             : project.demo_video_path
                               ? 'Demo video already uploaded ✓'
-                              : 'Optional · MP4/MOV/WEBM max 500 MB'}
+                              : 'Required · MP4/MOV/WEBM max 500 MB'}
                         </p>
                       </div>
 
@@ -605,13 +637,43 @@ export default function MyProjectsPage({ navigate }) {
                 )}
 
                 <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 pt-4">
-                  <button
-                    type="button"
-                    onClick={() => setProjectToDelete(project)}
-                    className="pv-btn-muted-rose px-3.5 py-1.5 text-xs"
-                  >
-                    Delete Project
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => setProjectToDelete(project)}
+                      className="pv-btn-muted-rose px-3.5 py-1.5 text-xs"
+                    >
+                      Delete Project
+                    </button>
+                    {project.faculty_guide_id && (
+                      <button
+                        type="button"
+                        disabled={notifyingId === project.id}
+                        onClick={() => handleNotifyFaculty(project)}
+                        className="pv-btn-secondary px-3.5 py-1.5 text-xs"
+                      >
+                        {notifyingId === project.id ? 'Notifying Faculty…' : 'Notify Faculty (Mail & Inbox)'}
+                      </button>
+                    )}
+                    {notifyByProject[project.id]?.gmailComposeUrl && (
+                      <a
+                        href={notifyByProject[project.id].gmailComposeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center rounded-lg border border-brand-200 bg-brand-50 px-3 py-1.5 text-xs font-bold text-brand-800 hover:bg-brand-100"
+                      >
+                        Notify via Gmail ↗
+                      </a>
+                    )}
+                    {notifyByProject[project.id]?.mailtoUrl && (
+                      <a
+                        href={notifyByProject[project.id].mailtoUrl}
+                        className="inline-flex items-center rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-50"
+                      >
+                        Open Mail App ↗
+                      </a>
+                    )}
+                  </div>
                   <button
                     type="button"
                     onClick={() => navigate('project-detail', { id: project.id })}

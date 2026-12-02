@@ -240,6 +240,16 @@ export const supabase = {
         return { data: null, error };
       }
     },
+    async notifyFaculty(projectId) {
+      try {
+        const payload = await request(`/projects/${encodeURIComponent(projectId)}/notify-faculty`, {
+          method: 'POST',
+        });
+        return { data: payload.data, error: null };
+      } catch (error) {
+        return { data: null, error };
+      }
+    },
   },
   proposalSimilarity: {
   async check(proposal) {
