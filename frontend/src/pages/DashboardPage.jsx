@@ -171,6 +171,14 @@ export default function DashboardPage({ navigate }) {
       image: '/images/hero-campus.jpg',
       tag: 'Catalogue',
     },
+    {
+      title: 'Explore Online Projects',
+      description: 'Search global open-source GitHub repositories for reference and similarity comparison.',
+      page: 'explore-online-projects',
+      Icon: GlobeIcon,
+      image: '/images/collaboration-studio.jpg',
+      tag: 'Global',
+    },
   ];
 
   const adminActions = [
@@ -189,6 +197,14 @@ export default function DashboardPage({ navigate }) {
       Icon: SearchIcon,
       image: '/images/research-desk.jpg',
       tag: 'Catalogue',
+    },
+    {
+      title: 'Explore Online Projects',
+      description: 'Search global open-source GitHub repositories across the platform.',
+      page: 'explore-online-projects',
+      Icon: GlobeIcon,
+      image: '/images/hero-campus.jpg',
+      tag: 'Global',
     },
     {
       title: 'Review Community Questions',

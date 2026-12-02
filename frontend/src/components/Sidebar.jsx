@@ -81,6 +81,7 @@ export default function Sidebar({ navigate, currentPage }) {
             {navButton('Final Verification', 'final-verification', CheckBadgeIcon)}
             {navButton('Verified History', 'verified-history', ShieldIcon)}
             {navButton('Explore Projects', 'search-projects', SearchIcon)}
+            {navButton('Online Projects', 'explore-online-projects', GlobeIcon)}
           </>
         ) : (
           <>
