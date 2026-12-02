@@ -453,6 +453,16 @@ export const supabase = {
         return { data: null, error };
       }
     },
+    async deleteProfile(profileId) {
+      try {
+        const payload = await request(`/admin/profiles/${encodeURIComponent(profileId)}`, {
+          method: 'DELETE',
+        });
+        return { data: payload.data, error: null };
+      } catch (error) {
+        return { data: null, error };
+      }
+    },
     async moderateProject(projectId, status) {
       try {
         const payload = await request(`/admin/projects/${encodeURIComponent(projectId)}/moderate`, {

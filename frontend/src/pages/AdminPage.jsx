@@ -73,6 +73,8 @@ export default function AdminPage({ navigate }) {
   const [faqAnswers, setFaqAnswers] = useState({});
   const [faqActionId, setFaqActionId] = useState(null);
   const [profileActionId, setProfileActionId] = useState(null);
+  const [profileToDelete, setProfileToDelete] = useState(null);
+  const [deletingProfile, setDeletingProfile] = useState(false);
   const [projectActionId, setProjectActionId] = useState(null);
   const [projectToDelete, setProjectToDelete] = useState(null);
   const [similarityByProject, setSimilarityByProject] = useState({});
@@ -441,6 +443,38 @@ export default function AdminPage({ navigate }) {
       setError(`Could not update account status: ${statusError.message}`);
     } finally {
       setProfileActionId(null);
+    }
+  }
+
+  async function handleConfirmDeleteProfile() {
+    if (!supabase?.admin?.deleteProfile || !profileToDelete || deletingProfile) return;
+    setError('');
+    setMessage('');
+    setDeletingProfile(true);
+    try {
+      const target = profileToDelete;
+      const { data, error: deleteError } = await supabase.admin.deleteProfile(target.id);
+      if (deleteError) throw deleteError;
+
+      if (inviteResult?.recipientEmail?.toLowerCase() === String(target.email || '').toLowerCase()) {
+        setInviteResult(null);
+      }
+      setProfileToDelete(null);
+
+      const extras = [];
+      if (data?.deletedProjectsCount > 0) {
+        extras.push(`${data.deletedProjectsCount} project${data.deletedProjectsCount === 1 ? '' : 's'} removed`);
+      }
+      if (data?.reassignedProjectsCount > 0) {
+        extras.push(`${data.reassignedProjectsCount} guided project${data.reassignedProjectsCount === 1 ? '' : 's'} reassigned`);
+      }
+      const suffix = extras.length > 0 ? ` (${extras.join(', ')})` : '';
+      setMessage(`Deleted ${target.role} account ${target.full_name || target.email}${suffix}.`);
+      await loadDashboard();
+    } catch (deleteErr) {
+      setError(`Could not delete account: ${deleteErr.message}`);
+    } finally {
+      setDeletingProfile(false);
     }
   }
 
@@ -1159,6 +1193,16 @@ export default function AdminPage({ navigate }) {
                                 : 'Reactivate'}
                           </button>
                         ) : null}
+                        {profile.id !== user?.id && ['student', 'faculty'].includes(profile.role) && (
+                          <button
+                            type="button"
+                            disabled={profileActionId === profile.id || deletingProfile}
+                            onClick={() => setProfileToDelete(profile)}
+                            className="rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                          >
+                            Delete
+                          </button>
+                        )}
                       </div>
                     </article>
                   );
@@ -1263,6 +1307,17 @@ export default function AdminPage({ navigate }) {
                                       : 'Reactivate'}
                                 </button>
                               ) : null}
+
+                              {profile.id !== user?.id && ['student', 'faculty'].includes(profile.role) && (
+                                <button
+                                  type="button"
+                                  disabled={profileActionId === profile.id || deletingProfile}
+                                  onClick={() => setProfileToDelete(profile)}
+                                  className="whitespace-nowrap rounded-xl border border-rose-200 bg-rose-50 px-3 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100 disabled:opacity-60"
+                                >
+                                  Delete
+                                </button>
+                              )}
                             </div>
                           </td>
                         </tr>
@@ -1870,6 +1925,53 @@ export default function AdminPage({ navigate }) {
                 </button>
               </div>
             </form>
+          </div>
+        )}
+      </Modal>
+      <Modal
+        open={Boolean(profileToDelete)}
+        title={profileToDelete ? `Delete ${profileToDelete.role === 'faculty' ? 'Faculty' : 'Student'} Account` : 'Delete Account'}
+        onClose={() => {
+          if (!deletingProfile) setProfileToDelete(null);
+        }}
+      >
+        {profileToDelete && (
+          <div className="space-y-4">
+            <div className="rounded-xl border border-rose-200 bg-rose-50/80 p-4 text-xs leading-5 text-rose-900">
+              <p className="font-extrabold">
+                Permanently delete {profileToDelete.full_name || 'this user'} ({profileToDelete.email})?
+              </p>
+              <p className="mt-1.5">
+                {profileToDelete.role === 'faculty'
+                  ? 'This will remove the faculty account, invitation tokens, reviews, and sign-in credentials. Any student projects assigned to them will be preserved and reassigned to another active faculty guide or administrator.'
+                  : 'This will remove the student account, sign-in credentials, and any projects or uploaded deliverable files they submitted.'}
+              </p>
+            </div>
+
+            <div className="rounded-xl border border-slate-200 bg-slate-50/70 p-3.5 text-xs text-slate-700 space-y-1">
+              <p><span className="font-bold text-slate-900">Role:</span> {profileToDelete.role}</p>
+              <p><span className="font-bold text-slate-900">Status:</span> {profileToDelete.status}</p>
+              <p><span className="font-bold text-slate-900">College:</span> {collegeNameById[String(profileToDelete.college_id)] || '—'}</p>
+            </div>
+
+            <div className="flex flex-wrap justify-end gap-2 border-t border-slate-100 pt-3">
+              <button
+                type="button"
+                disabled={deletingProfile}
+                onClick={() => setProfileToDelete(null)}
+                className="pv-btn-secondary"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={deletingProfile}
+                onClick={handleConfirmDeleteProfile}
+                className="rounded-xl bg-rose-600 px-4 py-2 text-sm font-bold text-white shadow-sm hover:bg-rose-700 disabled:opacity-60"
+              >
+                {deletingProfile ? 'Deleting Account…' : 'Confirm Permanent Delete'}
+              </button>
+            </div>
           </div>
         )}
       </Modal>

@@ -2118,6 +2118,169 @@ app.patch('/api/admin/profiles/:profileId/status', authOptional, loadAuthenticat
   res.json({ user: safeUser(rows[0]) });
 }));
 
+async function cleanupStorageKeys(storageKeys = [], contextLabel = 'deletion') {
+  if (!storageClient || !Array.isArray(storageKeys) || storageKeys.length === 0) return;
+  for (const key of storageKeys) {
+    try {
+      await storageClient.send(new DeleteObjectCommand({ Bucket: storageBucket, Key: key }));
+    } catch (cleanupError) {
+      console.warn(`Could not remove storage file during ${contextLabel}:`, cleanupError.message);
+    }
+  }
+}
+
+app.delete('/api/admin/profiles/:profileId', authOptional, loadAuthenticatedProfile, requireAuth, requireRole('admin'), asyncRoute(async (req, res) => {
+  const profileId = req.params.profileId;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(profileId)) {
+    throw httpError(400, 'Invalid profile id.');
+  }
+  if (profileId === req.user.id) {
+    throw httpError(400, 'You cannot delete the currently signed-in administrator account.');
+  }
+
+  const client = await pool.connect();
+  let transactionOpen = false;
+  let targetProfile = null;
+  let deletedProjectsCount = 0;
+  let reassignedProjectsCount = 0;
+  let storageKeys = [];
+
+  try {
+    await client.query('BEGIN');
+    transactionOpen = true;
+
+    const { rows: profileRows } = await client.query(
+      `SELECT id, email, full_name, role, college_id, auth_user_id
+         FROM profiles
+        WHERE id = $1
+        FOR UPDATE`,
+      [profileId],
+    );
+    targetProfile = profileRows[0];
+    if (!targetProfile) {
+      throw httpError(404, 'Account not found.');
+    }
+    if (!['student', 'faculty'].includes(targetProfile.role)) {
+      throw httpError(403, 'Only student and faculty accounts can be deleted.');
+    }
+
+    // Remove student-owned projects and collect their uploaded deliverable keys
+    const { rows: ownedProjects } = await client.query(
+      `SELECT id, report_path, demo_video_path
+         FROM projects
+        WHERE student_id = $1
+        FOR UPDATE`,
+      [profileId],
+    );
+    if (ownedProjects.length > 0) {
+      const ownedProjectIds = ownedProjects.map((row) => row.id);
+      const { rows: fileRows } = await client.query(
+        'SELECT storage_key FROM project_files WHERE project_id = ANY($1::uuid[])',
+        [ownedProjectIds],
+      );
+      storageKeys = [...new Set([
+        ...fileRows.map((row) => row.storage_key),
+        ...ownedProjects.map((row) => row.report_path),
+        ...ownedProjects.map((row) => row.demo_video_path),
+      ].filter(Boolean))];
+
+      const delProjRes = await client.query(
+        'DELETE FROM projects WHERE student_id = $1',
+        [profileId],
+      );
+      deletedProjectsCount = delProjRes.rowCount || 0;
+    }
+
+    // Collect any remaining files owned by this profile directly
+    const { rows: remainingFileRows } = await client.query(
+      'SELECT storage_key FROM project_files WHERE owner_id = $1',
+      [profileId],
+    );
+    storageKeys = [...new Set([
+      ...storageKeys,
+      ...remainingFileRows.map((row) => row.storage_key),
+    ].filter(Boolean))];
+
+    // Preserve student projects guided by a deleted faculty member by reassigning their guide
+    const { rows: guidedProjects } = await client.query(
+      `SELECT id
+         FROM projects
+        WHERE faculty_guide_id = $1
+        FOR UPDATE`,
+      [profileId],
+    );
+    if (guidedProjects.length > 0) {
+      const { rows: replacementRows } = await client.query(
+        `SELECT id, full_name
+           FROM profiles
+          WHERE id <> $1 AND role = 'faculty' AND status = 'Active'
+          ORDER BY (college_id = $2) DESC, created_at ASC
+          LIMIT 1`,
+        [profileId, targetProfile.college_id],
+      );
+      const replacementGuide = replacementRows[0] || { id: req.user.id, full_name: req.user.full_name };
+      const reassignRes = await client.query(
+        `UPDATE projects
+            SET faculty_guide_id = $1,
+                faculty_guide_name = $2,
+                updated_at = NOW()
+          WHERE faculty_guide_id = $3`,
+        [replacementGuide.id, replacementGuide.full_name || 'Faculty Guide', profileId],
+      );
+      reassignedProjectsCount = reassignRes.rowCount || 0;
+    }
+
+    await client.query('DELETE FROM project_reviews WHERE faculty_id = $1', [profileId]);
+    await client.query('UPDATE faq_questions SET answered_by = NULL WHERE answered_by = $1', [profileId]);
+    await client.query('DELETE FROM pending_student_profiles WHERE LOWER(email) = LOWER($1)', [targetProfile.email]);
+    await client.query('DELETE FROM profiles WHERE id = $1', [profileId]);
+
+    await client.query('SAVEPOINT remove_neon_auth_user');
+    try {
+      if (targetProfile.auth_user_id) {
+        await client.query(
+          'DELETE FROM neon_auth."user" WHERE id = $1 OR LOWER(email) = LOWER($2)',
+          [targetProfile.auth_user_id, targetProfile.email],
+        );
+      } else {
+        await client.query(
+          'DELETE FROM neon_auth."user" WHERE LOWER(email) = LOWER($1)',
+          [targetProfile.email],
+        );
+      }
+      await client.query('RELEASE SAVEPOINT remove_neon_auth_user');
+    } catch (authCleanupErr) {
+      await client.query('ROLLBACK TO SAVEPOINT remove_neon_auth_user');
+      console.warn('Could not remove Neon Auth user during account deletion:', authCleanupErr.message);
+    }
+
+    await client.query('COMMIT');
+    transactionOpen = false;
+  } catch (error) {
+    if (transactionOpen) {
+      await client.query('ROLLBACK');
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
+
+  await cleanupStorageKeys(storageKeys, 'account deletion');
+
+  res.json({
+    data: {
+      id: targetProfile.id,
+      email: targetProfile.email,
+      full_name: targetProfile.full_name,
+      role: targetProfile.role,
+      deleted: true,
+      deletedProjectsCount,
+      reassignedProjectsCount,
+    },
+    error: null,
+  });
+}));
+
 app.delete('/api/projects/:projectId', authOptional, loadAuthenticatedProfile, requireAuth, asyncRoute(async (req, res) => {
   const projectId = req.params.projectId;
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(projectId)) {
@@ -2182,15 +2345,7 @@ app.delete('/api/projects/:projectId', authOptional, loadAuthenticatedProfile, r
     client.release();
   }
 
-  if (storageClient && storageKeys.length > 0) {
-    for (const key of storageKeys) {
-      try {
-        await storageClient.send(new DeleteObjectCommand({ Bucket: storageBucket, Key: key }));
-      } catch (cleanupError) {
-        console.warn('Could not remove storage file during project deletion:', cleanupError.message);
-      }
-    }
-  }
+  await cleanupStorageKeys(storageKeys, 'project deletion');
 
   res.json({ data: { id: deletedProject.id, title: deletedProject.title, deleted: true }, error: null });
 }));
