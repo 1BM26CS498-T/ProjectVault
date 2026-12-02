@@ -389,7 +389,10 @@ export async function runFinalSubmissionSimilarity({
     }),
   ]);
 
-  const reportResult = compareReportAgainstSources(submittedText, sources);
+  const hasReport = Boolean(reportPath && String(submittedText || '').trim());
+  const reportResult = hasReport
+    ? compareReportAgainstSources(submittedText, sources)
+    : { overallSimilarity: 0, matches: [] };
   const reportBySourceKey = new Map();
   for (const rMatch of reportResult.matches || []) {
     const key = String(rMatch.sourceId);
@@ -489,9 +492,9 @@ export async function runFinalSubmissionSimilarity({
 
   const finalResult = {
     ...codeEvaluation.result,
-    checkKind: 'final',
+    checkKind: hasReport ? 'final' : 'proposal',
     overallSimilarity,
-    reportSimilarity: reportResult.overallSimilarity,
+    reportSimilarity: hasReport ? reportResult.overallSimilarity : null,
     codeSimilarity: mergedMatches[0]?.codeComparison?.comparedWithSourceCode
       ? mergedMatches[0].codeComparison.codeSimilarityPercentage
       : codeEvaluation.result.codeSimilarity,
@@ -505,7 +508,7 @@ export async function runFinalSubmissionSimilarity({
   const { checkId, analysisPayload } = await saveSimilarityCheck(
     client,
     projectId,
-    reportPath,
+    reportPath || null,
     finalResult,
     pool,
   );

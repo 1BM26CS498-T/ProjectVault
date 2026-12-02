@@ -168,19 +168,21 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
       return;
     }
 
-    if (!reportFile || !videoFile) {
-      setError('Please attach both your Project Report (PDF/DOCX) and Demo Video.');
+    if (!videoFile) {
+      setError('Please attach your Demo Video (you can upload the Project Report later if it is not ready yet).');
       return;
     }
 
-    const reportExt = reportFile.name.split('.').pop()?.toLowerCase();
-    if (!['pdf', 'docx'].includes(reportExt || '')) {
-      setError('Project Report must be a .pdf or .docx file.');
-      return;
-    }
-    if (reportFile.size > REPORT_MAX_BYTES) {
-      setError('The project report must be 20 MB or smaller.');
-      return;
+    if (reportFile) {
+      const reportExt = reportFile.name.split('.').pop()?.toLowerCase();
+      if (!['pdf', 'docx'].includes(reportExt || '')) {
+        setError('Project Report must be a .pdf or .docx file.');
+        return;
+      }
+      if (reportFile.size > REPORT_MAX_BYTES) {
+        setError('The project report must be 20 MB or smaller.');
+        return;
+      }
     }
 
     const videoExt = videoFile.name.split('.').pop()?.toLowerCase();
@@ -270,21 +272,25 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
         }
       }
 
-      setSubmitPhase('Uploading project report & demo video…');
+      setSubmitPhase(reportFile ? 'Uploading project report & demo video…' : 'Uploading demo video…');
       const uploads = await uploadSubmissionFiles({
         userId: user.id,
         projectId: project.id,
-        reportFile,
+        reportFile: reportFile || null,
         videoFile,
         onVideoProgress: setVideoProgress,
       });
       uploadedPaths = uploads.uploadedPaths;
 
-      setSubmitPhase('Checking PDF report, GitHub source code & 3-scope similarity…');
+      setSubmitPhase(
+        reportFile
+          ? 'Checking PDF report, GitHub source code & 3-scope similarity…'
+          : 'Checking GitHub source code & 3-scope similarity…',
+      );
       const { data: finalData, error: submitError } = await supabase.rpc('submit_project_final', {
         p_project_id: project.id,
         p_demo_url: form.demoUrl.trim(),
-        p_report_path: uploads.reportPath,
+        p_report_path: uploads.reportPath || null,
         p_demo_video_path: uploads.videoPath,
       });
 
@@ -344,7 +350,6 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
     form.demoUrl,
     form.teamName,
     form.team,
-    reportFile ? 'ok' : '',
     videoFile ? 'ok' : '',
   ];
   const filledCount = requiredFields.filter((val) => String(val || '').trim().length > 0).length;
@@ -353,9 +358,9 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <PageBanner
-        eyebrow="Single-Step Submission · Ready for Faculty Verification"
-        title="Submit Project & Final Deliverables"
-        subtitle="Upload your proposal details, GitHub code link, PDF/DOCX report, demo video, and live demo link together in one step for immediate similarity verification and faculty review."
+        eyebrow="Single-Step Submission · Report Can Be Uploaded Later"
+        title="Submit Project, Demo Video & Deployed Link"
+        subtitle="Upload your project details, GitHub code link, demo video, and deployed live demo link right away. If your PDF/DOCX report is not ready yet, you can upload it later from My Projects."
         image="/images/collaboration-studio.jpg"
         compact
       >
@@ -566,22 +571,21 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
           <section className="space-y-4 rounded-2xl border border-brand-200/80 bg-brand-50/40 p-4 sm:p-5">
             <div>
               <p className="text-sm font-extrabold text-slate-900">
-                Report PDF/DOCX, Demo Video &amp; Live Demo Link *
+                Demo Video *, Deployed Live Link * &amp; Project Report (Optional)
               </p>
               <p className="mt-0.5 text-xs leading-5 text-slate-600">
-                Everything is submitted in a single step so your faculty guide can inspect your report, video, GitHub code, and similarity check right away. Submissions above 80% similarity (including GitHub source code) are automatically blocked.
+                Demo Video and Deployed Live Link are submitted now so your guide can preview your working project. Your PDF/DOCX report is optional right now — if it isn&apos;t ready yet, leave it empty and upload it later from <strong>My Projects</strong>. Submissions above 80% similarity (including GitHub source code) are automatically blocked.
               </p>
             </div>
 
             <div className="grid gap-4 md:grid-cols-3">
               <div>
                 <label htmlFor="proposal-report-file" className="pv-label">
-                  Project Report (PDF / DOCX) *
+                  Project Report (Optional)
                 </label>
                 <input
                   id="proposal-report-file"
                   type="file"
-                  required
                   accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                   onChange={(event) => setReportFile(event.target.files?.[0] || null)}
                   className="pv-input bg-white p-2 text-xs"
@@ -589,7 +593,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
                 <p className="mt-1 truncate text-xs text-slate-500">
                   {reportFile
                     ? `${reportFile.name} · ${(reportFile.size / (1024 * 1024)).toFixed(2)} MB`
-                    : 'Required · PDF or DOCX · max 20 MB'}
+                    : 'Optional now (upload later) · PDF/DOCX max 20 MB'}
                 </p>
               </div>
 
@@ -692,7 +696,11 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
             disabled={saving || loadingFaculty || faculty.length === 0}
             className="pv-btn-primary"
           >
-            {saving ? (submitPhase || 'Uploading & Checking Similarity...') : 'Submit Project, Report & Video →'}
+            {saving
+              ? (submitPhase || 'Uploading & Checking Similarity...')
+              : reportFile
+                ? 'Submit Project, Report & Video →'
+                : 'Submit Project, Video & Demo Link →'}
           </button>
         </div>
       </form>

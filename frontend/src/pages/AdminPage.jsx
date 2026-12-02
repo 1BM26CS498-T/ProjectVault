@@ -130,7 +130,7 @@ export default function AdminPage({ navigate }) {
         supabase.from('projects').select('id', { count: 'exact', head: true }).eq('status', 'verified'),
         supabase
           .from('projects')
-          .select('id, title, status, team_name, created_at')
+          .select('id, title, status, team_name, student_id, report_path, demo_video_path, demo_url, created_at')
           .order('created_at', { ascending: false })
           .limit(50),
         supabase.from('faq_questions').select('id', { count: 'exact', head: true }).eq('status', 'pending'),
@@ -537,12 +537,33 @@ export default function AdminPage({ navigate }) {
     }
   }
 
-  function openMailModal(profile) {
+  function buildReportReminderContent(profile, project = null) {
+    const projectLabel = project?.title
+      ? `"${project.title}"`
+      : 'your submitted project';
+    return {
+      subject: project?.title
+        ? `Reminder: Upload Your Project Report (${project.title})`
+        : 'Reminder: Upload Your Project Report',
+      body: `Hello ${profile?.full_name || 'Student'},\n\nThis is a reminder regarding ${projectLabel} on ProjectVault. Your project deliverables were received, and your Project Report (PDF / DOCX) is currently pending upload.\n\nPlease sign in to ProjectVault, open My Projects, and upload your Project Report (PDF or DOCX) so your submission can complete final verification.\n\nRegards,\nProjectVault Administration`,
+    };
+  }
+
+  function openMailModal(profile, prefill = null) {
     setMailRecipient(profile);
-    setMailSubject('');
-    setMailBody('');
+    setMailSubject(prefill?.subject || '');
+    setMailBody(prefill?.body || '');
     setMailDeliveryResult(null);
     setMailModalError('');
+  }
+
+  function handleRemindProjectReport(project) {
+    const student = profiles.find((p) => p.id === project.student_id);
+    if (!student) {
+      setError(`Could not find the student account for "${project.title}".`);
+      return;
+    }
+    openMailModal(student, buildReportReminderContent(student, project));
   }
 
   async function handleSendMail(event) {
@@ -810,8 +831,24 @@ export default function AdminPage({ navigate }) {
                           {project.created_at ? new Date(project.created_at).toLocaleDateString() : 'Date unavailable'}
                         </span>
                       </button>
-                      <div className="flex items-center gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {['pending', 'approved', 'submitted', 'changes_requested'].includes(String(project.status || '').toLowerCase()) && !project.report_path && (
+                          <span className="rounded-full border border-sand-200 bg-sand-50 px-2.5 py-0.5 text-[11px] font-bold text-sand-900">
+                            Report Pending
+                          </span>
+                        )}
                         <StatusBadge status={project.status || 'unknown'} />
+                        {['pending', 'approved', 'submitted', 'changes_requested'].includes(String(project.status || '').toLowerCase())
+                          && !project.report_path
+                          && profiles.some((p) => p.id === project.student_id) && (
+                          <button
+                            type="button"
+                            onClick={() => handleRemindProjectReport(project)}
+                            className="pv-btn-secondary border-brand-200 bg-brand-50/70 px-2.5 py-1 text-xs text-brand-800"
+                          >
+                            Remind Report
+                          </button>
+                        )}
                         <button
                           type="button"
                           onClick={() => setProjectToDelete(project)}
@@ -1716,18 +1753,33 @@ export default function AdminPage({ navigate }) {
             </div>
 
             <div className="flex flex-wrap gap-1.5">
-              {[
-                [
-                  'Account Status Notice',
-                  `Hello ${mailRecipient.full_name || ''},\n\nThis is an official update regarding your ProjectVault ${mailRecipient.role} account.\n\nPlease sign in to your ProjectVault dashboard to review the latest updates.\n\nRegards,\nProjectVault Administration`,
-                ],
-                [
-                  'Proposal / Verification Update',
-                  `Hello ${mailRecipient.full_name || ''},\n\nPlease check your ProjectVault workspace for pending proposal or verification actions.\n\nRegards,\nProjectVault Administration`,
-                ],
-              ].map(([tplSubject, tplBody]) => (
+              {(() => {
+                const pendingReportProject = recentProjects.find(
+                  (proj) => proj.student_id === mailRecipient.id
+                    && !proj.report_path
+                    && ['pending', 'approved', 'submitted', 'changes_requested'].includes(String(proj.status || '').toLowerCase()),
+                ) || recentProjects.find((proj) => proj.student_id === mailRecipient.id) || null;
+                const reportReminder = buildReportReminderContent(mailRecipient, pendingReportProject);
+                return [
+                  [
+                    'Account Status Notice',
+                    'Account Status Notice',
+                    `Hello ${mailRecipient.full_name || ''},\n\nThis is an official update regarding your ProjectVault ${mailRecipient.role} account.\n\nPlease sign in to your ProjectVault dashboard to review the latest updates.\n\nRegards,\nProjectVault Administration`,
+                  ],
+                  [
+                    'Proposal / Verification Update',
+                    'Proposal / Verification Update',
+                    `Hello ${mailRecipient.full_name || ''},\n\nPlease check your ProjectVault workspace for pending proposal or verification actions.\n\nRegards,\nProjectVault Administration`,
+                  ],
+                  [
+                    'Remind Upload Project Report',
+                    reportReminder.subject,
+                    reportReminder.body,
+                  ],
+                ];
+              })().map(([label, tplSubject, tplBody]) => (
                 <button
-                  key={tplSubject}
+                  key={label}
                   type="button"
                   onClick={() => {
                     setMailSubject(tplSubject);
@@ -1735,7 +1787,7 @@ export default function AdminPage({ navigate }) {
                   }}
                   className="rounded-full border border-brand-200 bg-brand-50 px-3 py-1 text-[11px] font-semibold text-brand-800 hover:bg-brand-100"
                 >
-                  Use: {tplSubject}
+                  Use: {label}
                 </button>
               ))}
             </div>

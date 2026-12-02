@@ -344,6 +344,11 @@ export default function FinalVerificationPage({ navigate }) {
               )}
 
               <div className="space-y-3 rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4">
+                {!project.report_path && (
+                  <p className="rounded-lg border border-sand-200 bg-sand-50 px-3 py-1.5 text-xs font-semibold text-sand-900">
+                    Project Report Pending · Student submitted Demo Video &amp; Live Link first and can upload the PDF/DOCX report later.
+                  </p>
+                )}
                 <div className="flex flex-wrap items-center gap-2.5">
                   {project.demo_url && (
                     <a
@@ -362,7 +367,13 @@ export default function FinalVerificationPage({ navigate }) {
                       onClick={() => loadProjectAttachments(project)}
                       className="pv-btn-secondary border-brand-200 bg-brand-50 px-3 py-1.5 text-xs text-brand-800"
                     >
-                      {loadingAttachmentsId === project.id ? 'Loading Files…' : 'Load Report & Demo Video'}
+                      {loadingAttachmentsId === project.id
+                        ? 'Loading Files…'
+                        : project.report_path && project.demo_video_path
+                          ? 'Load Report & Demo Video'
+                          : project.report_path
+                            ? 'Load Report'
+                            : 'Load Demo Video'}
                     </button>
                   )}
                   {attachmentLinks[project.id]?.reportUrl && (

@@ -1768,29 +1768,21 @@ app.post('/api/projects/:projectId/analyze-similarity', authOptional, loadAuthen
 app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile, requireAuth, requireRole('student'), asyncRoute(async (req, res) => {
   const {
     p_project_id: projectId,
-    p_demo_url: demoUrl,
-    p_report_path: reportPath,
-    p_demo_video_path: videoPath,
+    p_demo_url: demoUrlInput,
+    p_report_path: reportPathInput,
+    p_demo_video_path: videoPathInput,
   } = req.body || {};
-
-  let parsedDemoUrl;
-
-  try {
-    parsedDemoUrl = new URL(String(demoUrl || ''));
-  } catch {
-    throw httpError(400, 'Enter a valid HTTP or HTTPS demo link.');
-  }
-
-  if (!['http:', 'https:'].includes(parsedDemoUrl.protocol) || !parsedDemoUrl.hostname) {
-    throw httpError(400, 'Enter a valid HTTP or HTTPS demo link.');
-  }
 
   if (typeof projectId !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(projectId)) {
     throw httpError(400, 'Invalid project id.');
   }
 
-  if (typeof reportPath !== 'string' || typeof videoPath !== 'string' || reportPath === videoPath) {
-    throw httpError(400, 'Upload a separate report and demo video before submitting.');
+  const submittedReportPath = typeof reportPathInput === 'string' && reportPathInput.trim() ? reportPathInput.trim() : null;
+  const submittedVideoPath = typeof videoPathInput === 'string' && videoPathInput.trim() ? videoPathInput.trim() : null;
+  const submittedDemoUrl = typeof demoUrlInput === 'string' && demoUrlInput.trim() ? demoUrlInput.trim() : null;
+
+  if (submittedReportPath && submittedVideoPath && submittedReportPath === submittedVideoPath) {
+    throw httpError(400, 'Upload a separate report and demo video file.');
   }
 
   const client = await pool.connect();
@@ -1801,66 +1793,95 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
     transactionOpen = true;
 
     const { rows } = await client.query(
-      `SELECT id, status
+      `SELECT id, status, demo_url, report_path, demo_video_path
          FROM projects
         WHERE id = $1 AND student_id = $2
         FOR UPDATE`,
       [projectId, req.user.id],
     );
 
-    if (!rows[0] || !['pending', 'approved', 'changes_requested'].includes(String(rows[0].status || '').toLowerCase())) {
-      throw httpError(409, 'Project not found or not ready for final submission.');
+    const existingProject = rows[0];
+    if (!existingProject || !['pending', 'approved', 'submitted', 'changes_requested'].includes(String(existingProject.status || '').toLowerCase())) {
+      throw httpError(409, 'Project not found or not ready for deliverable submission.');
     }
 
-    const fileResult = await client.query(
-      `SELECT storage_key, content_type
-         FROM project_files
-        WHERE project_id = $1
-          AND owner_id = $2
-          AND storage_key = ANY($3::text[])`,
-      [projectId, req.user.id, [reportPath, videoPath]],
-    );
-
-    if (fileResult.rowCount !== 2) {
-      throw httpError(400, 'Upload both final files before submitting.');
+    const effectiveDemoUrl = submittedDemoUrl || existingProject.demo_url || '';
+    let parsedDemoUrl;
+    try {
+      parsedDemoUrl = new URL(String(effectiveDemoUrl));
+    } catch {
+      throw httpError(400, 'Enter a valid HTTP or HTTPS live demo link.');
+    }
+    if (!['http:', 'https:'].includes(parsedDemoUrl.protocol) || !parsedDemoUrl.hostname) {
+      throw httpError(400, 'Enter a valid HTTP or HTTPS live demo link.');
     }
 
-    const reportFile = fileResult.rows.find(
-      (file) => file.storage_key === reportPath,
-    );
+    const effectiveReportPath = submittedReportPath || existingProject.report_path || null;
+    const effectiveVideoPath = submittedVideoPath || existingProject.demo_video_path || null;
 
-    const videoFile = fileResult.rows.find(
-      (file) => file.storage_key === videoPath,
-    );
-
-    if (
-      !reportFile ||
-      ![
-        'application/pdf',
-        'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
-      ].includes(reportFile.content_type)
-    ) {
-      throw httpError(400, 'The report file is invalid.');
+    if (!effectiveVideoPath) {
+      throw httpError(400, 'Upload your project demo video before submitting.');
+    }
+    if (effectiveReportPath && effectiveReportPath === effectiveVideoPath) {
+      throw httpError(400, 'Report and demo video must be separate files.');
     }
 
-    if (!videoFile || !videoFile.content_type.startsWith('video/')) {
-      throw httpError(400, 'The demo video file is invalid.');
+    const keysToValidate = [submittedReportPath, submittedVideoPath].filter(Boolean);
+    if (keysToValidate.length > 0) {
+      const fileResult = await client.query(
+        `SELECT storage_key, content_type
+           FROM project_files
+          WHERE project_id = $1
+            AND owner_id = $2
+            AND storage_key = ANY($3::text[])`,
+        [projectId, req.user.id, keysToValidate],
+      );
+
+      if (fileResult.rowCount !== keysToValidate.length) {
+        throw httpError(400, 'Upload your deliverable files before submitting.');
+      }
+
+      if (submittedReportPath) {
+        const reportFile = fileResult.rows.find((file) => file.storage_key === submittedReportPath);
+        if (
+          !reportFile
+          || ![
+            'application/pdf',
+            'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+          ].includes(reportFile.content_type)
+        ) {
+          throw httpError(400, 'The report file must be a PDF or DOCX document.');
+        }
+      }
+
+      if (submittedVideoPath) {
+        const videoFile = fileResult.rows.find((file) => file.storage_key === submittedVideoPath);
+        if (!videoFile || !videoFile.content_type.startsWith('video/')) {
+          throw httpError(400, 'The demo video file is invalid.');
+        }
+      }
     }
 
-    // Extract the submitted report.
-    const reportBuffer = await getStorageObjectBuffer(reportPath);
-
-    const submittedText = await extractReportText(
-      reportBuffer,
-      reportFile.content_type,
-    );
+    // Extract report text if a report file is present (reports can be uploaded on initial submit or later)
+    let submittedText = '';
+    if (effectiveReportPath) {
+      let reportContentType = 'application/pdf';
+      const { rows: rfRows } = await client.query(
+        `SELECT content_type FROM project_files
+          WHERE project_id = $1 AND storage_key = $2 LIMIT 1`,
+        [projectId, effectiveReportPath],
+      );
+      if (rfRows[0]?.content_type) reportContentType = rfRows[0].content_type;
+      const reportBuffer = await getStorageObjectBuffer(effectiveReportPath);
+      submittedText = await extractReportText(reportBuffer, reportContentType);
+    }
 
     const similarityResult = await runFinalSubmissionSimilarity({
       client,
       pool,
       projectId,
       ownerId: req.user.id,
-      reportPath,
+      reportPath: effectiveReportPath,
       submittedText,
       loadSimilaritySources,
       compareReportAgainstSources,
@@ -1872,6 +1893,7 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
       percentage: similarityResult.overallSimilarity,
       reportSimilarity: similarityResult.reportSimilarity,
       codeSimilarity: similarityResult.codeSimilarity,
+      hasReport: Boolean(effectiveReportPath),
       blocked: similarityResult.submissionBlocked,
     });
 
@@ -1880,9 +1902,10 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
       await client.query('COMMIT');
       transactionOpen = false;
 
+      const label = effectiveReportPath ? 'Combined report & GitHub code similarity' : 'GitHub source code & proposal similarity';
       throw httpError(
         409,
-        `Final submission blocked. Combined report & GitHub code similarity is ${similarityResult.overallSimilarity}% (matched "${similarityResult.topMatch?.sourceTitle || 'existing project'}"), which exceeds the 80% limit. Review the feature comparison and refine your submission.`,
+        `Submission blocked. ${label} is ${similarityResult.overallSimilarity}% (matched "${similarityResult.topMatch?.sourceTitle || 'existing project'}"), which exceeds the 80% limit. Review the feature comparison and refine your submission.`,
         'similarity_threshold_exceeded',
       );
     }
@@ -1898,8 +1921,8 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
         WHERE id = $4`,
       [
         parsedDemoUrl.toString(),
-        reportPath,
-        videoPath,
+        effectiveReportPath,
+        effectiveVideoPath,
         projectId,
       ],
     );
@@ -1910,6 +1933,7 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
     res.json({
       data: {
         similarityCheckId,
+        hasReport: Boolean(effectiveReportPath),
         overallSimilarity: similarityResult.overallSimilarity,
         reportSimilarity: similarityResult.reportSimilarity,
         codeSimilarity: similarityResult.codeSimilarity,
@@ -1968,7 +1992,7 @@ app.post('/api/files/upload/:projectId', authOptional, loadAuthenticatedProfile,
     if (!expectedType || mimeType !== expectedType) throw httpError(400, 'Unsupported file format.');
     const projectResult = await pool.query(
       `SELECT id FROM projects WHERE id = $1 AND student_id = $2
-        AND LOWER(status) IN ('pending', 'approved', 'changes_requested')`,
+        AND LOWER(status) IN ('pending', 'approved', 'submitted', 'changes_requested')`,
       [projectId, req.user.id],
     );
     if (!projectResult.rowCount) {

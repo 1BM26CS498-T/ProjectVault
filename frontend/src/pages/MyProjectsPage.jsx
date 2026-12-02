@@ -152,24 +152,47 @@ export default function MyProjectsPage({ navigate }) {
     }
 
     const form = uploadForms[project.id] || {};
-    if (!form.reportFile || !form.videoFile || !form.demoUrl?.trim()) {
-      setUploadError('Add the final report, demo video, and a live demo link before submitting.');
+    const effectiveDemoUrl = (form.demoUrl ?? project.demo_url ?? '').trim();
+    const hasExistingVideo = Boolean(project.demo_video_path);
+    const reportAlreadyUploaded = Boolean(project.report_path);
+
+    if (!effectiveDemoUrl) {
+      setUploadError('Enter your deployed / live demo link before submitting.');
       return;
     }
-    if (form.reportFile.size > REPORT_MAX_BYTES) {
-      setUploadError('The project report must be 20 MB or smaller.');
+    if (!hasExistingVideo && !form.videoFile) {
+      setUploadError('Attach your Demo Video before submitting.');
       return;
     }
-    if (form.videoFile.size > DEMO_VIDEO_MAX_BYTES) {
+    if (hasExistingVideo && !form.reportFile && !form.videoFile && effectiveDemoUrl === (project.demo_url || '').trim()) {
+      setUploadError('Choose a Project Report (PDF/DOCX) or updated Demo Video to upload.');
+      return;
+    }
+    if (reportAlreadyUploaded && !hasExistingVideo && !form.videoFile) {
+      setUploadError('Attach your Demo Video before submitting.');
+      return;
+    }
+    if (form.reportFile) {
+      const ext = form.reportFile.name.split('.').pop()?.toLowerCase();
+      if (!['pdf', 'docx'].includes(ext || '')) {
+        setUploadError('Project Report must be a .pdf or .docx file.');
+        return;
+      }
+      if (form.reportFile.size > REPORT_MAX_BYTES) {
+        setUploadError('The project report must be 20 MB or smaller.');
+        return;
+      }
+    }
+    if (form.videoFile && form.videoFile.size > DEMO_VIDEO_MAX_BYTES) {
       setUploadError('The demo video must be 500 MB or smaller.');
       return;
     }
 
     try {
-      const demoUrl = new URL(form.demoUrl.trim());
+      const demoUrl = new URL(effectiveDemoUrl);
       if (!['http:', 'https:'].includes(demoUrl.protocol)) throw new Error();
     } catch {
-      setUploadError('Enter a valid demo link starting with https://.');
+      setUploadError('Enter a valid demo link starting with https:// or http://.');
       return;
     }
 
@@ -181,8 +204,8 @@ export default function MyProjectsPage({ navigate }) {
       const uploads = await uploadSubmissionFiles({
         userId: user.id,
         projectId: project.id,
-        reportFile: form.reportFile,
-        videoFile: form.videoFile,
+        reportFile: form.reportFile || null,
+        videoFile: form.videoFile || null,
         onVideoProgress: setVideoProgress,
       });
       uploadedPaths = uploads.uploadedPaths;
@@ -191,9 +214,9 @@ export default function MyProjectsPage({ navigate }) {
       try {
         const { data: rpcData, error: submitError } = await supabase.rpc('submit_project_final', {
           p_project_id: project.id,
-          p_demo_url: form.demoUrl.trim(),
-          p_report_path: uploads.reportPath,
-          p_demo_video_path: uploads.videoPath,
+          p_demo_url: effectiveDemoUrl,
+          p_report_path: uploads.reportPath || null,
+          p_demo_video_path: uploads.videoPath || null,
         });
         if (submitError) throw submitError;
         finalSubmissionData = rpcData;
@@ -209,9 +232,9 @@ export default function MyProjectsPage({ navigate }) {
       setProjects((current) => current.map((item) => item.id === project.id
         ? {
             ...item,
-            demo_url: form.demoUrl.trim(),
-            report_path: uploads.reportPath,
-            demo_video_path: uploads.videoPath,
+            demo_url: effectiveDemoUrl,
+            report_path: uploads.reportPath || item.report_path,
+            demo_video_path: uploads.videoPath || item.demo_video_path,
             status: 'submitted',
             updated_at: new Date().toISOString(),
           }
@@ -228,8 +251,12 @@ export default function MyProjectsPage({ navigate }) {
       const simPct = finalSubmissionData?.overallSimilarity ?? 0;
       const teacherNote = finalSubmissionData?.needsTeacherApproval
         ? ` Combined similarity is ${simPct}% (70–80% range) — sent for teacher approval & publication.`
-        : ` Combined report & GitHub code similarity: ${simPct}%.`;
-      setUploadMessage(`Final report and demo submitted for faculty verification.${teacherNote}`);
+        : ` Combined similarity: ${simPct}%.`;
+      setUploadMessage(
+        uploads.reportPath && !uploads.videoPath
+          ? `Project report uploaded and verified.${teacherNote}`
+          : `Project deliverables submitted for faculty verification.${teacherNote}`,
+      );
     } catch (submitError) {
       setUploadError(submitError.message || 'Could not submit the final project files.');
     } finally {
@@ -380,11 +407,13 @@ export default function MyProjectsPage({ navigate }) {
                 <WorkflowStepper status={project.status} />
 
                 {(statusLower === 'approved' || statusLower === 'submitted') && (
-                  <div className="pv-alert-info">
+                  <div className={statusLower === 'submitted' && !project.report_path ? 'pv-alert-warn' : 'pv-alert-info'}>
                     <p className="font-semibold">
                       {statusLower === 'submitted'
-                        ? 'Complete project package submitted. Awaiting faculty verification & publication.'
-                        : 'Proposal approved! Upload your final report and demo video below for faculty verification.'}
+                        ? project.report_path
+                          ? 'Complete project package submitted (report, demo video & live demo link). Awaiting faculty verification.'
+                          : 'Demo video and live demo link submitted. Your Project Report (PDF/DOCX) is still pending — upload it below whenever ready.'
+                        : 'Proposal approved! Upload your demo video and live demo link (and report now or later) for faculty verification.'}
                     </p>
                   </div>
                 )}
@@ -441,46 +470,63 @@ export default function MyProjectsPage({ navigate }) {
                   </p>
                 </div>
 
-                {['pending', 'approved', 'changes_requested'].includes(statusLower) && (
+                {['pending', 'approved', 'submitted', 'changes_requested'].includes(statusLower) && (
                   <form
                     onSubmit={(event) => submitFinalProject(event, project)}
                     className="rounded-2xl border border-brand-200/80 bg-brand-50/40 p-5"
                   >
-                    <h3 className="text-base font-extrabold text-slate-900">
-                      {statusLower === 'changes_requested'
-                        ? 'Upload Updated Deliverables'
-                        : 'Submit Final Deliverables'}
-                    </h3>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <h3 className="text-base font-extrabold text-slate-900">
+                        {statusLower === 'submitted' && !project.report_path
+                          ? 'Upload Project Report (Pending)'
+                          : statusLower === 'submitted'
+                            ? 'Update Submitted Report / Deliverables'
+                            : statusLower === 'changes_requested'
+                              ? 'Upload Updated Deliverables'
+                              : 'Submit Demo Deliverables & Report'}
+                      </h3>
+                      <span
+                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                          project.report_path
+                            ? 'border-sage-200 bg-sage-50 text-sage-800'
+                            : 'border-sand-200 bg-sand-50 text-sand-900'
+                        }`}
+                      >
+                        {project.report_path ? 'Report Attached ✓' : 'Report Pending Upload'}
+                      </span>
+                    </div>
                     <p className="mt-1 text-xs leading-5 text-slate-600">
-                      Reports: PDF/DOCX up to 20 MB. Videos: MP4/MOV/WEBM/M4V up to 500 MB.
+                      {project.demo_video_path
+                        ? 'Demo video & deployed link are already saved. Upload your Project Report (PDF/DOCX, max 20 MB) when ready — or optionally replace your video/demo link.'
+                        : 'Demo Video & Live Demo Link are required now; Project Report (PDF/DOCX up to 20 MB) is optional and can be uploaded later.'}
                     </p>
 
                     <div className="mt-4 grid gap-4 md:grid-cols-3">
                       <div>
                         <label htmlFor={`report-${project.id}`} className="pv-label">
-                          Final Report
+                          {project.report_path ? 'Replace Report (Optional)' : statusLower === 'submitted' ? 'Project Report (PDF / DOCX) *' : 'Project Report (Optional)'}
                         </label>
                         <input
                           id={`report-${project.id}`}
                           type="file"
-                          required
+                          required={statusLower === 'submitted' && !project.report_path}
                           accept=".pdf,.docx,application/pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
                           onChange={(event) => updateUploadForm(project.id, 'reportFile', event.target.files?.[0] || null)}
                           className="pv-input bg-white p-2 text-xs"
                         />
                         <p className="mt-1 truncate text-xs text-slate-500">
-                          {uploadForms[project.id]?.reportFile?.name || 'Required · max 20 MB'}
+                          {uploadForms[project.id]?.reportFile?.name || (project.report_path ? 'Already uploaded · select to replace' : 'PDF or DOCX · max 20 MB')}
                         </p>
                       </div>
 
                       <div>
                         <label htmlFor={`video-${project.id}`} className="pv-label">
-                          Demo Video
+                          {project.demo_video_path ? 'Replace Demo Video (Optional)' : 'Demo Video *'}
                         </label>
                         <input
                           id={`video-${project.id}`}
                           type="file"
-                          required
+                          required={!project.demo_video_path}
                           accept="video/mp4,video/quicktime,video/webm,video/x-m4v,.mp4,.mov,.webm,.m4v"
                           onChange={(event) => updateUploadForm(project.id, 'videoFile', event.target.files?.[0] || null)}
                           className="pv-input bg-white p-2 text-xs"
@@ -488,13 +534,15 @@ export default function MyProjectsPage({ navigate }) {
                         <p className="mt-1 truncate text-xs text-slate-500">
                           {uploadForms[project.id]?.videoFile
                             ? `${uploadForms[project.id].videoFile.name} · ${(uploadForms[project.id].videoFile.size / (1024 * 1024)).toFixed(1)} MB`
-                            : 'Required · max 500 MB'}
+                            : project.demo_video_path
+                              ? 'Demo video already uploaded ✓'
+                              : 'Required · max 500 MB'}
                         </p>
                       </div>
 
                       <div>
                         <label htmlFor={`demo-${project.id}`} className="pv-label">
-                          Live Demo Link
+                          Live Demo Link *
                         </label>
                         <input
                           id={`demo-${project.id}`}
@@ -511,15 +559,17 @@ export default function MyProjectsPage({ navigate }) {
                     {uploadingId === project.id && (
                       <div className="mt-4" aria-live="polite">
                         <div className="flex justify-between text-xs font-semibold text-slate-600">
-                          <span>Uploading demo video</span>
-                          <span>{videoProgress}%</span>
+                          <span>{uploadForms[project.id]?.videoFile ? 'Uploading deliverables' : 'Uploading project report…'}</span>
+                          {uploadForms[project.id]?.videoFile && <span>{videoProgress}%</span>}
                         </div>
-                        <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-200">
-                          <div
-                            className="h-full rounded-full bg-brand-600 transition-all duration-300"
-                            style={{ width: `${videoProgress}%` }}
-                          />
-                        </div>
+                        {uploadForms[project.id]?.videoFile && (
+                          <div className="mt-1.5 h-2 overflow-hidden rounded-full bg-slate-200">
+                            <div
+                              className="h-full rounded-full bg-brand-600 transition-all duration-300"
+                              style={{ width: `${videoProgress}%` }}
+                            />
+                          </div>
+                        )}
                       </div>
                     )}
 
@@ -528,7 +578,11 @@ export default function MyProjectsPage({ navigate }) {
                       disabled={uploadingId !== null}
                       className="pv-btn-primary mt-4"
                     >
-                      {uploadingId === project.id ? 'Uploading final submission…' : 'Submit for Faculty Verification'}
+                      {uploadingId === project.id
+                        ? 'Uploading…'
+                        : statusLower === 'submitted' && !project.report_path
+                          ? 'Upload Project Report & Verify Similarity'
+                          : 'Submit for Faculty Verification'}
                     </button>
                   </form>
                 )}

@@ -627,9 +627,14 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
       <section className="pv-card border-sand-200 bg-sand-50/70 p-6">
         {draftProposal.submittedInOneStep && !submissionBlocked && (
           <div className="pv-alert-success mb-4">
-            <p className="font-bold">Project, Report PDF/DOCX, Demo Video &amp; Live Demo Submitted in 1 Step ✓</p>
+            <p className="font-bold">
+              {draftProposal?.finalSubmissionData?.hasReport
+                ? 'Project, Report PDF/DOCX, Demo Video & Live Demo Submitted in 1 Step ✓'
+                : 'Project, Demo Video & Deployed Live Demo Submitted ✓ (Upload Report Later Anytime)'}
+            </p>
             <p className="mt-1 text-sm">
-              Your complete project package has been delivered directly to your assigned faculty guide ({draftProposal.facultyName || 'Faculty Guide'}) for verification and publication.
+              Your submission has been delivered directly to your assigned faculty guide ({draftProposal.facultyName || 'Faculty Guide'}).
+              {!draftProposal?.finalSubmissionData?.hasReport && ' Whenever your PDF/DOCX report is ready, upload it from My Projects.'}
             </p>
           </div>
         )}
