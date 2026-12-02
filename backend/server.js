@@ -727,12 +727,13 @@ function requireRole(...roles) {
   };
 }
 
-app.get('/api/health', asyncRoute(async (_req, res) => {
+app.get('/api/health', asyncRoute(async (req, res) => {
+  const deepCheck = req.query.deep === '1' || req.query.strict === '1';
   const services = {
     postgres: 'not_configured',
-    auth: 'not_configured',
-    objectStorage: 'not_configured',
-    function: 'not_configured',
+    auth: neonAuthBaseUrl && neonAuthJwks ? 'configured' : 'not_configured',
+    objectStorage: storageClient ? 'configured' : 'not_configured',
+    function: neonFunctionUrl ? 'configured' : 'not_configured',
   };
   const errors = {};
 
@@ -746,7 +747,7 @@ app.get('/api/health', asyncRoute(async (_req, res) => {
       errors.postgres = 'The PostgreSQL connection failed.';
     }
   }
-  if (neonAuthBaseUrl && neonAuthJwks) {
+  if (deepCheck && neonAuthBaseUrl && neonAuthJwks) {
     try {
       const response = await fetchExternal(`${neonAuthBaseUrl}/get-session`, {
         headers: { Origin: appUrl },
@@ -759,7 +760,7 @@ app.get('/api/health', asyncRoute(async (_req, res) => {
       errors.auth = 'The Neon Auth endpoint is unavailable.';
     }
   }
-  if (storageClient) {
+  if (deepCheck && storageClient) {
     try {
       await storageClient.send(new ListObjectsV2Command({ Bucket: storageBucket, MaxKeys: 1 }));
       services.objectStorage = 'connected';
@@ -769,7 +770,7 @@ app.get('/api/health', asyncRoute(async (_req, res) => {
       errors.objectStorage = 'The Neon Object Storage bucket is unavailable.';
     }
   }
-  if (neonFunctionUrl) {
+  if (deepCheck && neonFunctionUrl) {
     try {
       const response = await fetchExternal(neonFunctionUrl);
       if (!response.ok) throw new Error(`Function returned HTTP ${response.status}.`);
@@ -781,7 +782,9 @@ app.get('/api/health', asyncRoute(async (_req, res) => {
     }
   }
 
-  const ok = Object.values(services).every((status) => status === 'connected' || status === 'configured');
+  const ok = isDatabaseConfigured
+    ? services.postgres === 'connected' && (!deepCheck || Object.keys(errors).length === 0)
+    : false;
   res.status(ok ? 200 : 503).json({ ok, services, ...(Object.keys(errors).length ? { errors } : {}) });
 }));
 
@@ -1247,7 +1250,7 @@ function accessWhere(table, user, values) {
   if (user.role === 'admin') return null;
   if (table === 'profiles') {
     values.push(user.id);
-    return `(id = ${values.length} OR (role = 'faculty' AND status = 'Active'))`;
+    return `(id = $${values.length} OR (role = 'faculty' AND status = 'Active'))`;
   }
   if (table === 'project_team_members') {
     values.push(user.id);
@@ -1547,14 +1550,15 @@ app.post('/api/data', authOptional, loadAuthenticatedProfile, asyncRoute(async (
     if (!allowed) throw httpError(403, 'This project transition is not permitted.');
     if (req.user.role === 'faculty') {
       const reviewTypes = Array.isArray(allowed.review) ? allowed.review : [allowed.review];
-      updateValues.push(req.user.id, reviewTypes, allowed.decision, allowed.current.map((value) => value.toLowerCase()));
+      updateValues.push(req.user.id, reviewTypes, allowed.decision);
       where.push(`EXISTS (
         SELECT 1 FROM project_reviews r
-         WHERE r.project_id = projects.id AND r.faculty_id = $${updateValues.length - 3}
-           AND r.review_type = ANY($${updateValues.length - 2}::text[])
-           AND r.decision = $${updateValues.length - 1}
+         WHERE r.project_id = projects.id AND r.faculty_id = $${updateValues.length - 2}
+           AND r.review_type = ANY($${updateValues.length - 1}::text[])
+           AND r.decision = $${updateValues.length}
       )`);
     }
+    updateValues.push(allowed.current.map((value) => value.toLowerCase()));
     where.push(`LOWER(projects.status) = ANY($${updateValues.length}::text[])`);
     if (req.user.role === 'faculty') {
       updateValues.push(req.user.id);
@@ -2985,7 +2989,11 @@ app.use((error, _req, res, _next) => {
   });
 });
 
-app.listen(port, () => {
+process.on('unhandledRejection', (reason) => {
+  console.error('Unhandled promise rejection:', reason);
+});
+
+app.listen(port, '0.0.0.0', () => {
   if (dnsLookup) console.log('Backend DNS_SERVERS override is active.');
-  console.log(`ProjectVault PostgreSQL API listening on ${port}`);
+  console.log(`ProjectVault PostgreSQL API listening on 0.0.0.0:${port}`);
 });
