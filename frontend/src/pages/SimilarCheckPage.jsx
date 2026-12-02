@@ -625,19 +625,48 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
 
       {/* Confirmation & Continue */}
       <section className="pv-card border-sand-200 bg-sand-50/70 p-6">
-        {draftProposal.submittedInOneStep && !submissionBlocked && (
-          <div className="pv-alert-success mb-4">
-            <p className="font-bold">
-              {draftProposal?.finalSubmissionData?.hasReport
-                ? 'Project, Report PDF/DOCX, Demo Video & Live Demo Submitted in 1 Step ✓'
-                : 'Project, Demo Video & Deployed Live Demo Submitted ✓ (Upload Report Later Anytime)'}
-            </p>
-            <p className="mt-1 text-sm">
-              Your submission has been delivered directly to your assigned faculty guide ({draftProposal.facultyName || 'Faculty Guide'}).
-              {!draftProposal?.finalSubmissionData?.hasReport && ' Whenever your PDF/DOCX report is ready, upload it from My Projects.'}
-            </p>
-          </div>
-        )}
+        {draftProposal.submittedInOneStep && !submissionBlocked && (() => {
+          const notify = draftProposal?.finalSubmissionData?.facultyNotification;
+          return (
+            <div className="pv-alert-success mb-4 space-y-2">
+              <p className="font-bold">
+                {draftProposal?.finalSubmissionData?.hasReport
+                  ? 'Project, Report PDF/DOCX, Demo Video & Live Demo Submitted in 1 Step ✓'
+                  : 'Project, Demo Video & Deployed Live Demo Submitted ✓ (Upload Report Later Anytime)'}
+              </p>
+              <p className="text-sm">
+                Your submission has been delivered directly to your assigned faculty guide ({draftProposal.facultyName || notify?.recipientName || 'Faculty Guide'}).
+                {!draftProposal?.finalSubmissionData?.hasReport && ' Whenever your PDF/DOCX report is ready, upload it from My Projects.'}
+              </p>
+              {notify && (
+                <div className="rounded-xl border border-sage-200/80 bg-white/80 px-3 py-2 text-xs text-slate-700">
+                  {notify.emailSent ? (
+                    <span className="font-semibold text-sage-800">
+                      Automatic email sent to {notify.recipientName} ({notify.recipientEmail}) and delivered to their ProjectVault Inbox ✓
+                    </span>
+                  ) : (
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span>
+                        Delivered to {notify.recipientName}&apos;s ProjectVault Inbox ✓
+                        {!notify.smtpConfigured && ' (Automatic Gmail/SMTP not connected yet in Admin Dashboard.)'}
+                      </span>
+                      {notify.gmailComposeUrl && (
+                        <a
+                          href={notify.gmailComposeUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="font-bold text-brand-700 hover:underline"
+                        >
+                          Notify via Gmail ↗
+                        </a>
+                      )}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {submissionBlocked && (
           <div className="pv-alert-error mb-4">

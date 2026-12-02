@@ -252,10 +252,16 @@ export default function MyProjectsPage({ navigate }) {
       const teacherNote = finalSubmissionData?.needsTeacherApproval
         ? ` Combined similarity is ${simPct}% (70–80% range) — sent for teacher approval & publication.`
         : ` Combined similarity: ${simPct}%.`;
+      const notify = finalSubmissionData?.facultyNotification;
+      const mailStatusNote = notify?.emailSent
+        ? ` Notification email sent to ${notify.recipientName} (${notify.recipientEmail}).`
+        : notify?.recipientName
+          ? ` Delivered to ${notify.recipientName}'s ProjectVault Inbox.`
+          : '';
       setUploadMessage(
         uploads.reportPath && !uploads.videoPath
-          ? `Project report uploaded and verified.${teacherNote}`
-          : `Project deliverables submitted for faculty verification.${teacherNote}`,
+          ? `Project report uploaded and verified.${teacherNote}${mailStatusNote}`
+          : `Project deliverables submitted for faculty verification.${teacherNote}${mailStatusNote}`,
       );
     } catch (submitError) {
       setUploadError(submitError.message || 'Could not submit the final project files.');

@@ -233,6 +233,9 @@ function buildMailerTransport(cfg) {
     host: cfg.host,
     port: portNum,
     secure: portNum === 465,
+    connectionTimeout: 8000,
+    greetingTimeout: 8000,
+    socketTimeout: 10000,
     auth: {
       user: cfg.user,
       pass: normalizeSmtpPassword(cfg.host, cfg.pass),
@@ -1793,7 +1796,9 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
     transactionOpen = true;
 
     const { rows } = await client.query(
-      `SELECT id, status, demo_url, report_path, demo_video_path
+      `SELECT id, status, title, domain, team_name, github_url, demo_url,
+              report_path, demo_video_path, faculty_guide_id, faculty_guide_name,
+              college_id, student_name
          FROM projects
         WHERE id = $1 AND student_id = $2
         FOR UPDATE`,
@@ -1927,8 +1932,98 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
       ],
     );
 
+    const isLateReportUpload = String(existingProject.status || '').toLowerCase() === 'submitted'
+      && Boolean(submittedReportPath)
+      && !existingProject.report_path;
+
     await client.query('COMMIT');
     transactionOpen = false;
+
+    let facultyNotification = null;
+    try {
+      const { rows: facultyRows } = await pool.query(
+        `SELECT p.id, p.email, p.full_name, c.college_name
+           FROM profiles p
+           LEFT JOIN colleges c ON c.id = $2
+          WHERE p.id = $1`,
+        [existingProject.faculty_guide_id, existingProject.college_id],
+      );
+      const guide = facultyRows[0];
+      if (guide?.email) {
+        const studentName = req.user.full_name || existingProject.student_name || req.user.email;
+        const collegeName = guide.college_name || 'your college';
+        const reviewUrl = `${resolveClientOrigin(req)}/#/final-verification`;
+        const simSummary = `${similarityResult.overallSimilarity}%${similarityResult.needsTeacherApproval ? ' (70%–80% Teacher Approval Band)' : ''}`;
+        const reportStateLabel = effectiveReportPath
+          ? 'Attached (PDF/DOCX)'
+          : 'Pending later upload (Demo Video & Live Link submitted)';
+
+        const esc = (v) => String(v || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+        const subject = isLateReportUpload
+          ? `Project Report Uploaded for Verification: "${existingProject.title}"`
+          : `New Project Submission Assigned: "${existingProject.title}"`;
+        const introLine = isLateReportUpload
+          ? `${studentName} has uploaded the Project Report (PDF/DOCX) for "${existingProject.title}".`
+          : `${studentName} has submitted project "${existingProject.title}" to you for faculty verification.`;
+
+        const text = [
+          `Hello ${guide.full_name || 'Faculty Guide'},`,
+          '',
+          introLine,
+          '',
+          `Student: ${studentName} (${req.user.email})`,
+          `College: ${collegeName}`,
+          existingProject.team_name ? `Team: ${existingProject.team_name}` : null,
+          existingProject.domain ? `Domain: ${existingProject.domain}` : null,
+          `Report Status: ${reportStateLabel}`,
+          `Similarity Score: ${simSummary}`,
+          existingProject.github_url ? `GitHub Repository: ${existingProject.github_url}` : null,
+          `Live Demo Link: ${parsedDemoUrl.toString()}`,
+          '',
+          `Review & verify the submission in ProjectVault:`,
+          reviewUrl,
+          '',
+          'Regards,',
+          'ProjectVault Notifications',
+        ].filter((line) => line !== null).join('\n');
+
+        const html = `
+          <p>Hello <strong>${esc(guide.full_name || 'Faculty Guide')}</strong>,</p>
+          <p>${esc(introLine)}</p>
+          <ul>
+            <li><strong>Student:</strong> ${esc(studentName)} (${esc(req.user.email)})</li>
+            <li><strong>College:</strong> ${esc(collegeName)}</li>
+            ${existingProject.team_name ? `<li><strong>Team:</strong> ${esc(existingProject.team_name)}</li>` : ''}
+            ${existingProject.domain ? `<li><strong>Domain:</strong> ${esc(existingProject.domain)}</li>` : ''}
+            <li><strong>Report Status:</strong> ${esc(reportStateLabel)}</li>
+            <li><strong>Similarity Score:</strong> ${esc(simSummary)}</li>
+            ${existingProject.github_url ? `<li><strong>GitHub:</strong> <a href="${esc(existingProject.github_url)}">${esc(existingProject.github_url)}</a></li>` : ''}
+            <li><strong>Live Demo:</strong> <a href="${esc(parsedDemoUrl.toString())}">${esc(parsedDemoUrl.toString())}</a></li>
+          </ul>
+          <p><a href="${esc(reviewUrl)}">Open Final Verification Queue in ProjectVault</a></p>
+        `.trim();
+
+        const delivery = await deliverMailAndInbox({
+          recipientId: guide.id,
+          recipientEmail: guide.email,
+          senderId: req.user.id,
+          senderName: studentName,
+          subject,
+          text,
+          html,
+          messageType: 'submission_notice',
+          actionUrl: reviewUrl,
+        });
+
+        facultyNotification = {
+          recipientName: guide.full_name || 'Faculty Guide',
+          recipientEmail: guide.email,
+          ...delivery,
+        };
+      }
+    } catch (notifyErr) {
+      console.warn('Could not notify assigned faculty guide:', notifyErr.message);
+    }
 
     res.json({
       data: {
@@ -1942,6 +2037,7 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
         submissionBlocked: false,
         topMatch: similarityResult.topMatch,
         analysis: similarityResult.analysis,
+        facultyNotification,
       },
       error: null,
     });
