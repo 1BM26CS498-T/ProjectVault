@@ -100,10 +100,13 @@ for (const [label, value] of [['APP_URL', appUrl]]) {
 
 fs.mkdirSync(uploadRoot, { recursive: true });
 
-const allowedOrigins = (process.env.CORS_ORIGIN || (development ? 'http://127.0.0.1:5173,http://localhost:5173' : ''))
-  .split(',')
-  .map((origin) => origin.trim())
-  .filter(Boolean);
+const allowedOrigins = [...new Set([
+  appUrl,
+  ...(process.env.CORS_ORIGIN || (development ? 'http://127.0.0.1:5173,http://localhost:5173' : ''))
+    .split(',')
+    .map((origin) => origin.trim())
+    .filter(Boolean),
+])];
 
 function isDevelopmentLocalOrigin(origin) {
   if (!development || !origin) return false;
@@ -542,7 +545,7 @@ function proxyNeonAuth(req, res) {
   const target = new URL(`${neonAuthBaseUrl}${authPath}`);
   const headers = { ...req.headers };
   for (const name of ['connection', 'host', 'transfer-encoding']) delete headers[name];
-  if (development && isDevelopmentLocalOrigin(headers.origin)) {
+  if (!headers.origin || allowedOrigins.includes(headers.origin) || isDevelopmentLocalOrigin(headers.origin)) {
     headers.origin = appUrl;
     if (headers.referer) headers.referer = `${appUrl}/`;
   }
@@ -557,8 +560,7 @@ function proxyNeonAuth(req, res) {
     headers,
     agent: httpsAgent,
     lookup: dnsLookup,
-  }, (response) => {
-    res.statusCode = response.statusCode || 502;
+  }, async (response) => {
     const hopByHopHeaders = new Set([
       'connection',
       'keep-alive',
@@ -569,30 +571,99 @@ function proxyNeonAuth(req, res) {
       'transfer-encoding',
       'upgrade',
     ]);
-    for (const [name, value] of Object.entries(response.headers)) {
-      if (value === undefined || hopByHopHeaders.has(name)) continue;
-      if (name === 'set-cookie') {
-        res.setHeader(name, response.headers['set-cookie'].map((cookie) => {
-          let adjusted = cookie.replace(/;\s*domain=[^;]*/i, '');
-          adjusted = /;\s*path=[^;]*/i.test(adjusted)
-            ? adjusted.replace(/;\s*path=[^;]*/i, '; Path=/')
-            : `${adjusted}; Path=/`;
-          if (development && isPlainHttp) {
-            adjusted = adjusted
-              .replace(/^__Secure-/i, '__pv_secure_')
-              .replace(/^__Host-/i, '__pv_host_')
-              .replace(/;\s*secure/gi, '')
-              .replace(/;\s*partitioned/gi, '')
-              .replace(/;\s*samesite=none/gi, '; SameSite=Lax');
-          }
-          return adjusted;
-        }));
+    const upstreamSetCookies = Array.isArray(response.headers['set-cookie'])
+      ? response.headers['set-cookie']
+      : [];
+    const hasJwtHeader = Boolean(response.headers['set-auth-jwt']);
+    const shouldExchangeJwt = (
+      !hasJwtHeader
+      && (response.statusCode || 502) >= 200
+      && (response.statusCode || 502) < 300
+      && upstreamSetCookies.length > 0
+      && !authPath.startsWith('/token')
+    );
+
+    const writeForwardHeaders = (extraJwt = null) => {
+      res.statusCode = response.statusCode || 502;
+      for (const [name, value] of Object.entries(response.headers)) {
+        if (value === undefined || hopByHopHeaders.has(name)) continue;
+        if (name.toLowerCase().startsWith('access-control-')) continue;
+        if (name === 'set-cookie') {
+          res.setHeader(name, upstreamSetCookies.map((cookie) => {
+            let adjusted = cookie.replace(/;\s*domain=[^;]*/i, '');
+            adjusted = /;\s*path=[^;]*/i.test(adjusted)
+              ? adjusted.replace(/;\s*path=[^;]*/i, '; Path=/')
+              : `${adjusted}; Path=/`;
+            if (development && isPlainHttp) {
+              adjusted = adjusted
+                .replace(/^__Secure-/i, '__pv_secure_')
+                .replace(/^__Host-/i, '__pv_host_')
+                .replace(/;\s*secure/gi, '')
+                .replace(/;\s*partitioned/gi, '')
+                .replace(/;\s*samesite=none/gi, '; SameSite=Lax');
+            }
+            return adjusted;
+          }));
+        } else {
+          res.setHeader(name, value);
+        }
+      }
+      if (extraJwt && !response.headers['set-auth-jwt']) {
+        res.setHeader('set-auth-jwt', extraJwt);
+      }
+      res.setHeader('access-control-expose-headers', 'set-auth-jwt');
+    };
+
+    if (!shouldExchangeJwt) {
+      writeForwardHeaders();
+      response.pipe(res);
+      return;
+    }
+
+    const bodyChunks = [];
+    const bodyPromise = new Promise((resolve, reject) => {
+      response.on('data', (chunk) => bodyChunks.push(chunk));
+      response.on('error', reject);
+      response.on('end', resolve);
+    });
+
+    const tokenPromise = (async () => {
+      try {
+        const cookiePairs = upstreamSetCookies
+          .map((cookie) => String(cookie).split(';')[0].trim())
+          .filter(Boolean)
+          .join('; ');
+        if (!cookiePairs) return null;
+        const tokenRes = await requestExternal(`${neonAuthBaseUrl}/token`, {
+          method: 'GET',
+          headers: {
+            Cookie: cookiePairs,
+            Origin: appUrl,
+          },
+        });
+        if (!tokenRes.ok) return null;
+        const tokenPayload = await tokenRes.json().catch(() => null);
+        return typeof tokenPayload?.token === 'string' && tokenPayload.token.split('.').length === 3
+          ? tokenPayload.token
+          : null;
+      } catch {
+        return null;
+      }
+    })();
+
+    try {
+      const [, exchangedJwt] = await Promise.all([bodyPromise, tokenPromise]);
+      writeForwardHeaders(exchangedJwt);
+      res.end(Buffer.concat(bodyChunks));
+    } catch (pipeErr) {
+      if (!res.headersSent) {
+        res.status(502).json({
+          error: { code: 'neon_auth_unavailable', message: 'Neon Auth response stream failed.' },
+        });
       } else {
-        res.setHeader(name, value);
+        res.destroy(pipeErr);
       }
     }
-    res.setHeader('access-control-expose-headers', 'set-auth-jwt');
-    response.pipe(res);
   });
 
   upstream.setTimeout(30_000, () => upstream.destroy(new Error('Neon Auth request timed out.')));

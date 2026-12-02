@@ -11,9 +11,11 @@ export default defineConfig(({ mode }) => {
     define: {
       'import.meta.env.VITE_NEON_AUTH_URL': JSON.stringify(
         env.VITE_NEON_AUTH_URL
-          || (mode === 'development'
-            ? (apiUrl ? `${apiUrl}/api/neon-auth` : '/api/neon-auth')
-            : env.NEON_AUTH_BASE_URL || ''),
+          || (apiUrl
+            ? `${apiUrl}/api/neon-auth`
+            : mode === 'development'
+              ? '/api/neon-auth'
+              : env.NEON_AUTH_BASE_URL || ''),
       ),
     },
     server: {

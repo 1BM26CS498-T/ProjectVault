@@ -1,6 +1,6 @@
 import { createContext, useContext, useEffect, useState } from 'react';
 import { supabase, isApiConfigured } from '../lib/supabase.js';
-import { authClient, clearFallbackJwt, isNeonAuthConfigured } from '../lib/neonAuth.js';
+import { authClient, clearFallbackJwt, isNeonAuthConfigured, readFallbackJwt } from '../lib/neonAuth.js';
 
 const AuthContext = createContext(null);
 
@@ -33,7 +33,8 @@ export function AuthProvider({ children }) {
     let active = true;
 
     async function loadProfile(sessionUser) {
-      if (!sessionUser) {
+      const hasJwtFallback = Boolean(readFallbackJwt());
+      if (!sessionUser && !hasJwtFallback) {
         if (active) {
           setUser(null);
           setProfileLoading(false);
@@ -47,6 +48,9 @@ export function AuthProvider({ children }) {
       if (!active) return;
 
       if (error) {
+        if (error.code === 'invalid_token' || error.code === 'account_unavailable') {
+          clearFallbackJwt();
+        }
         if (error.code !== 'email_not_verified') {
           console.error('ProjectVault profile sync failed:', error.message);
         }
@@ -75,8 +79,7 @@ export function AuthProvider({ children }) {
 
   async function logout() {
     clearFallbackJwt();
-    const result = await authClient.signOut();
-    if (result.error) throw result.error;
+    await authClient.signOut().catch(() => {});
     setUser(null);
   }
 
