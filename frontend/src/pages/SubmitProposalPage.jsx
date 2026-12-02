@@ -170,11 +170,6 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
       return;
     }
 
-    if (!videoFile) {
-      setError('Please attach your Demo Video (you can upload the Project Report later if it is not ready yet).');
-      return;
-    }
-
     if (reportFile) {
       const reportExt = reportFile.name.split('.').pop()?.toLowerCase();
       if (!['pdf', 'docx'].includes(reportExt || '')) {
@@ -187,14 +182,16 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
       }
     }
 
-    const videoExt = videoFile.name.split('.').pop()?.toLowerCase();
-    if (!['mp4', 'mov', 'webm', 'm4v'].includes(videoExt || '')) {
-      setError('Demo Video must be MP4, MOV, WEBM, or M4V.');
-      return;
-    }
-    if (videoFile.size > DEMO_VIDEO_MAX_BYTES) {
-      setError('The demo video must be 500 MB or smaller.');
-      return;
+    if (videoFile) {
+      const videoExt = videoFile.name.split('.').pop()?.toLowerCase();
+      if (!['mp4', 'mov', 'webm', 'm4v'].includes(videoExt || '')) {
+        setError('Demo Video must be MP4, MOV, WEBM, or M4V.');
+        return;
+      }
+      if (videoFile.size > DEMO_VIDEO_MAX_BYTES) {
+        setError('The demo video must be 500 MB or smaller.');
+        return;
+      }
     }
 
     if (!supabase || !user.collegeId) {
@@ -274,12 +271,20 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
         }
       }
 
-      setSubmitPhase(reportFile ? 'Uploading project report & demo video…' : 'Uploading demo video…');
+      if (reportFile || videoFile) {
+        setSubmitPhase(
+          reportFile && videoFile
+            ? 'Uploading project report & demo video…'
+            : reportFile
+              ? 'Uploading project report…'
+              : 'Uploading demo video…',
+        );
+      }
       const uploads = await uploadSubmissionFiles({
         userId: user.id,
         projectId: project.id,
         reportFile: reportFile || null,
-        videoFile,
+        videoFile: videoFile || null,
         onVideoProgress: setVideoProgress,
       });
       uploadedPaths = uploads.uploadedPaths;
@@ -293,7 +298,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
         p_project_id: project.id,
         p_demo_url: form.demoUrl.trim(),
         p_report_path: uploads.reportPath || null,
-        p_demo_video_path: uploads.videoPath,
+        p_demo_video_path: uploads.videoPath || null,
       });
 
       if (submitError) {
@@ -352,7 +357,6 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
     form.demoUrl,
     form.teamName,
     form.team,
-    videoFile ? 'ok' : '',
   ];
   const filledCount = requiredFields.filter((val) => String(val || '').trim().length > 0).length;
   const progressPct = Math.round((filledCount / requiredFields.length) * 100);
@@ -360,9 +364,9 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
   return (
     <div className="mx-auto max-w-3xl space-y-6">
       <PageBanner
-        eyebrow="Single-Step Submission · Report Can Be Uploaded Later"
-        title="Submit Project, Demo Video & Deployed Link"
-        subtitle="Upload your project details, GitHub code link, demo video, and deployed live demo link right away. If your PDF/DOCX report is not ready yet, you can upload it later from My Projects."
+        eyebrow="Single-Step Submission · Report & Demo Video Optional"
+        title="Submit Project & Deployed Link"
+        subtitle="Upload your proposal details, GitHub code link, and deployed live demo link right away. Both Project Report (PDF/DOCX) and Demo Video are optional right now and can be uploaded later from My Projects."
         image="/images/collaboration-studio.jpg"
         compact
       >
@@ -573,10 +577,10 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
           <section className="space-y-4 rounded-2xl border border-brand-200/80 bg-brand-50/40 p-4 sm:p-5">
             <div>
               <p className="text-sm font-extrabold text-slate-900">
-                Demo Video *, Deployed Live Link * &amp; Project Report (Optional)
+                Deployed Live Link *, Demo Video (Optional) &amp; Project Report (Optional)
               </p>
               <p className="mt-0.5 text-xs leading-5 text-slate-600">
-                Demo Video and Deployed Live Link are submitted now so your guide can preview your working project. Your PDF/DOCX report is optional right now — if it isn&apos;t ready yet, leave it empty and upload it later from <strong>My Projects</strong>. Submissions above 80% similarity (including GitHub source code) are automatically blocked.
+                Your Deployed Live Link is required now. Both <strong>Project Report (PDF/DOCX)</strong> and <strong>Demo Video</strong> are optional during initial submission and can be uploaded later from <strong>My Projects</strong> whenever ready. Submissions above 80% similarity (including GitHub source code) are automatically blocked.
               </p>
             </div>
 
@@ -601,12 +605,11 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
 
               <div>
                 <label htmlFor="proposal-video-file" className="pv-label">
-                  Demo Video *
+                  Demo Video (Optional)
                 </label>
                 <input
                   id="proposal-video-file"
                   type="file"
-                  required
                   accept="video/mp4,video/quicktime,video/webm,video/x-m4v,.mp4,.mov,.webm,.m4v"
                   onChange={(event) => setVideoFile(event.target.files?.[0] || null)}
                   className="pv-input bg-white p-2 text-xs"
@@ -614,7 +617,7 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
                 <p className="mt-1 truncate text-xs text-slate-500">
                   {videoFile
                     ? `${videoFile.name} · ${(videoFile.size / (1024 * 1024)).toFixed(1)} MB`
-                    : 'Required · MP4/MOV/WEBM · max 500 MB'}
+                    : 'Optional now (upload later) · max 500 MB'}
                 </p>
               </div>
 
@@ -700,9 +703,13 @@ export default function SubmitProposalPage({ setDraftProposal, navigate }) {
           >
             {saving
               ? (submitPhase || 'Uploading & Checking Similarity...')
-              : reportFile
+              : reportFile && videoFile
                 ? 'Submit Project, Report & Video →'
-                : 'Submit Project, Video & Demo Link →'}
+                : reportFile
+                  ? 'Submit Project & Report →'
+                  : videoFile
+                    ? 'Submit Project & Demo Video →'
+                    : 'Submit Project & Live Demo Link →'}
           </button>
         </div>
       </form>

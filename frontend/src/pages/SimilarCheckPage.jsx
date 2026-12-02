@@ -630,13 +630,14 @@ export default function SimilarCheckPage({ draftProposal, navigate }) {
           return (
             <div className="pv-alert-success mb-4 space-y-2">
               <p className="font-bold">
-                {draftProposal?.finalSubmissionData?.hasReport
+                {draftProposal?.finalSubmissionData?.hasReport && draftProposal?.finalSubmissionData?.hasVideo
                   ? 'Project, Report PDF/DOCX, Demo Video & Live Demo Submitted in 1 Step ✓'
-                  : 'Project, Demo Video & Deployed Live Demo Submitted ✓ (Upload Report Later Anytime)'}
+                  : 'Project & Live Demo Submitted ✓ (Optional Report / Demo Video Can Be Uploaded Later)'}
               </p>
               <p className="text-sm">
                 Your submission has been delivered directly to your assigned faculty guide ({draftProposal.facultyName || notify?.recipientName || 'Faculty Guide'}).
-                {!draftProposal?.finalSubmissionData?.hasReport && ' Whenever your PDF/DOCX report is ready, upload it from My Projects.'}
+                {(!draftProposal?.finalSubmissionData?.hasReport || !draftProposal?.finalSubmissionData?.hasVideo)
+                  && ' Whenever your optional PDF/DOCX report or demo video is ready, upload it anytime from My Projects.'}
               </p>
               {notify && (
                 <div className="rounded-xl border border-sage-200/80 bg-white/80 px-3 py-2 text-xs text-slate-700">

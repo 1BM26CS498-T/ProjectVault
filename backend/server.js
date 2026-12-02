@@ -1909,10 +1909,7 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
     const effectiveReportPath = submittedReportPath || existingProject.report_path || null;
     const effectiveVideoPath = submittedVideoPath || existingProject.demo_video_path || null;
 
-    if (!effectiveVideoPath) {
-      throw httpError(400, 'Upload your project demo video before submitting.');
-    }
-    if (effectiveReportPath && effectiveReportPath === effectiveVideoPath) {
+    if (effectiveReportPath && effectiveVideoPath && effectiveReportPath === effectiveVideoPath) {
       throw httpError(400, 'Report and demo video must be separate files.');
     }
 
@@ -2017,9 +2014,9 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
       ],
     );
 
-    const isLateReportUpload = String(existingProject.status || '').toLowerCase() === 'submitted'
-      && Boolean(submittedReportPath)
-      && !existingProject.report_path;
+    const isLateDeliverableUpload = String(existingProject.status || '').toLowerCase() === 'submitted'
+      && ((Boolean(submittedReportPath) && !existingProject.report_path)
+        || (Boolean(submittedVideoPath) && !existingProject.demo_video_path));
 
     await client.query('COMMIT');
     transactionOpen = false;
@@ -2041,14 +2038,17 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
         const simSummary = `${similarityResult.overallSimilarity}%${similarityResult.needsTeacherApproval ? ' (70%–80% Teacher Approval Band)' : ''}`;
         const reportStateLabel = effectiveReportPath
           ? 'Attached (PDF/DOCX)'
-          : 'Pending later upload (Demo Video & Live Link submitted)';
+          : 'Optional / Pending later upload';
+        const videoStateLabel = effectiveVideoPath
+          ? 'Attached (Demo Video)'
+          : 'Optional / Not uploaded yet';
 
         const esc = (v) => String(v || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
-        const subject = isLateReportUpload
-          ? `Project Report Uploaded for Verification: "${existingProject.title}"`
+        const subject = isLateDeliverableUpload
+          ? `Project Deliverables Updated for Verification: "${existingProject.title}"`
           : `New Project Submission Assigned: "${existingProject.title}"`;
-        const introLine = isLateReportUpload
-          ? `${studentName} has uploaded the Project Report (PDF/DOCX) for "${existingProject.title}".`
+        const introLine = isLateDeliverableUpload
+          ? `${studentName} uploaded additional deliverable file(s) for "${existingProject.title}".`
           : `${studentName} has submitted project "${existingProject.title}" to you for faculty verification.`;
 
         const techListText = Array.isArray(existingProject.technologies) && existingProject.technologies.length
@@ -2074,6 +2074,7 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
           techListText ? `Technologies: ${techListText}` : null,
           featurePreview ? `Key Features: ${featurePreview}` : null,
           `Report Status: ${reportStateLabel}`,
+          `Demo Video: ${videoStateLabel}`,
           `Similarity Score: ${simSummary}`,
           existingProject.github_url ? `GitHub Repository: ${existingProject.github_url}` : null,
           `Live Demo Link: ${parsedDemoUrl.toString()}`,
@@ -2097,6 +2098,7 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
             ${techListText ? `<li><strong>Technologies:</strong> ${esc(techListText)}</li>` : ''}
             ${featurePreview ? `<li><strong>Key Features:</strong> ${esc(featurePreview)}</li>` : ''}
             <li><strong>Report Status:</strong> ${esc(reportStateLabel)}</li>
+            <li><strong>Demo Video:</strong> ${esc(videoStateLabel)}</li>
             <li><strong>Similarity Score:</strong> ${esc(simSummary)}</li>
             ${existingProject.github_url ? `<li><strong>GitHub:</strong> <a href="${esc(existingProject.github_url)}">${esc(existingProject.github_url)}</a></li>` : ''}
             <li><strong>Live Demo:</strong> <a href="${esc(parsedDemoUrl.toString())}">${esc(parsedDemoUrl.toString())}</a></li>
@@ -2130,6 +2132,7 @@ app.post('/api/rpc/submit_project_final', authOptional, loadAuthenticatedProfile
       data: {
         similarityCheckId,
         hasReport: Boolean(effectiveReportPath),
+        hasVideo: Boolean(effectiveVideoPath),
         overallSimilarity: similarityResult.overallSimilarity,
         reportSimilarity: similarityResult.reportSimilarity,
         codeSimilarity: similarityResult.codeSimilarity,
