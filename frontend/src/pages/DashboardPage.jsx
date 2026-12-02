@@ -8,7 +8,6 @@ import SimilaritySummaryLine from '../components/SimilaritySummaryLine.jsx';
 import {
   ArrowRightIcon,
   CheckBadgeIcon,
-  ClipboardCheckIcon,
   DocumentPlusIcon,
   FolderIcon,
   GlobeIcon,
@@ -130,12 +129,12 @@ export default function DashboardPage({ navigate }) {
       tag: 'Workspace',
     },
     {
-      title: 'Submit Project & Deliverables',
-      description: 'Submit your proposal, GitHub code link, PDF/DOCX report, demo video, and demo link in 1 step.',
+      title: 'Submit Project',
+      description: 'Enter project details, check GitHub & text similarity, and submit with live demo link (report & video optional).',
       page: 'propose',
       Icon: DocumentPlusIcon,
       image: '/images/study-lounge.jpg',
-      tag: '1-Step Submit',
+      tag: 'Submit',
     },
     {
       title: 'Explore Online Projects',
@@ -150,19 +149,11 @@ export default function DashboardPage({ navigate }) {
   const facultyActions = [
     {
       title: 'Final Verification & Publish',
-      description: 'Inspect complete student submissions (report, video, GitHub code & similarity) and verify in 1 step.',
+      description: 'Inspect student submissions (live demo, GitHub code, optional report/video & similarity) and verify in 1 step.',
       page: 'final-verification',
       Icon: CheckBadgeIcon,
       image: '/images/study-lounge.jpg',
       tag: 'Sign-off & Publish',
-    },
-    {
-      title: 'Pending Proposals',
-      description: 'Evaluate any legacy proposals awaiting initial review before file upload.',
-      page: 'proposals',
-      Icon: ClipboardCheckIcon,
-      image: '/images/collaboration-studio.jpg',
-      tag: 'Legacy Queue',
     },
     {
       title: 'Verified Project History',
@@ -253,13 +244,15 @@ export default function DashboardPage({ navigate }) {
         subtitle={bannerConfig.subtitle}
         image={bannerConfig.image}
         actions={
-          <button
-            type="button"
-            onClick={() => navigate('profile')}
-            className="rounded-xl border border-white/25 bg-white/15 px-4 py-2.5 text-sm font-semibold text-white backdrop-blur-sm hover:bg-white/25"
-          >
-            Account & Profile
-          </button>
+          role === 'admin' ? (
+            <button
+              type="button"
+              onClick={() => navigate('profile')}
+              className="rounded-xl border border-white/25 bg-white/15 px-4 py-2.5 text-sm font-semibold text-white backdrop-blur-sm hover:bg-white/25"
+            >
+              Account &amp; Profile
+            </button>
+          ) : null
         }
       />
 

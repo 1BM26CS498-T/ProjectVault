@@ -1,7 +1,6 @@
 import { useAuth } from '../context/AuthContext.jsx';
 import {
   CheckBadgeIcon,
-  ClipboardCheckIcon,
   DashboardIcon,
   DocumentPlusIcon,
   FolderIcon,
@@ -20,15 +19,6 @@ const dashboardLabels = {
 };
 
 const rolePages = {
-  student: [
-    ['Submit Project', 'propose', DocumentPlusIcon],
-    ['My Projects', 'my-projects', FolderIcon],
-  ],
-  faculty: [
-    ['Final Verification', 'final-verification', CheckBadgeIcon],
-    ['Pending Proposals', 'proposals', ClipboardCheckIcon],
-    ['Verified History', 'verified-history', ShieldIcon],
-  ],
   admin: [
     ['Manage ProjectVault', 'admin', ShieldIcon],
   ],
@@ -77,21 +67,40 @@ export default function Sidebar({ navigate, currentPage }) {
       </div>
 
       <nav aria-label="Workspace navigation" className="mt-3 grid grid-cols-2 gap-1.5 lg:flex lg:flex-col">
-        {navButton('Home', 'landing', HomeIcon)}
-        {navButton('Explore Projects', 'search-projects', SearchIcon)}
-        {navButton('Online Projects', 'explore-online-projects', GlobeIcon)}
-        {navButton('FAQ & Help', 'faq', HelpIcon)}
-
-        {user ? (
+        {user?.role === 'student' ? (
           <>
-            <div className="col-span-2 my-1.5 border-t border-slate-100 lg:col-span-1" />
-            {navButton(dashboardLabels[user.role], `${user.role}-dashboard`, DashboardIcon, {}, currentPage === `${user.role}-dashboard` || currentPage === 'dashboard')}
-            {(rolePages[user.role] || []).map(([label, page, IconComp]) =>
-              navButton(label, page, IconComp)
-            )}
-            {navButton('My Profile', 'profile', UserIcon)}
+            {navButton(dashboardLabels.student, 'student-dashboard', DashboardIcon, {}, currentPage === 'student-dashboard' || currentPage === 'dashboard')}
+            {navButton('Submit Project', 'propose', DocumentPlusIcon)}
+            {navButton('My Projects', 'my-projects', FolderIcon)}
+            {navButton('Explore Projects', 'search-projects', SearchIcon)}
+            {navButton('Online Projects', 'explore-online-projects', GlobeIcon)}
           </>
-        ) : null}
+        ) : user?.role === 'faculty' ? (
+          <>
+            {navButton(dashboardLabels.faculty, 'faculty-dashboard', DashboardIcon, {}, currentPage === 'faculty-dashboard' || currentPage === 'dashboard')}
+            {navButton('Final Verification', 'final-verification', CheckBadgeIcon)}
+            {navButton('Verified History', 'verified-history', ShieldIcon)}
+            {navButton('Explore Projects', 'search-projects', SearchIcon)}
+          </>
+        ) : (
+          <>
+            {navButton('Home', 'landing', HomeIcon)}
+            {navButton('Explore Projects', 'search-projects', SearchIcon)}
+            {navButton('Online Projects', 'explore-online-projects', GlobeIcon)}
+            {navButton('FAQ & Help', 'faq', HelpIcon)}
+
+            {user ? (
+              <>
+                <div className="col-span-2 my-1.5 border-t border-slate-100 lg:col-span-1" />
+                {navButton(dashboardLabels[user.role], `${user.role}-dashboard`, DashboardIcon, {}, currentPage === `${user.role}-dashboard` || currentPage === 'dashboard')}
+                {(rolePages[user.role] || []).map(([label, page, IconComp]) =>
+                  navButton(label, page, IconComp)
+                )}
+                {navButton('My Profile', 'profile', UserIcon)}
+              </>
+            ) : null}
+          </>
+        )}
       </nav>
 
       <div className="relative mt-4 overflow-hidden rounded-2xl border border-slate-200/80 bg-[#475368] p-4 text-white">
